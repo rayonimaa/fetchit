@@ -60,6 +60,13 @@ The first run required downloads ~75 MB (`yt-dlp` + `ffmpeg`) into your OS cache
 
 Subsequent runs are instant.
 
+## Native Installers
+
+Packaging manifests live in `installers/` and emit artifacts to `dist/installers/` without bundling `yt-dlp`/`ffmpeg` (see `installers/README.md`).
+
+> [!NOTE]
+> Release installers and standalone binaries are unsigned: Windows SmartScreen requires **More info → Run anyway**, and macOS Gatekeeper requires **System Settings → Privacy & Security → Open Anyway** (or `xattr -dr com.apple.quarantine /usr/local/bin/fetchit`).
+
 ---
 
 ### Credits
