@@ -306,6 +306,26 @@ func extractTarXz(tarXzPath, destDir string) error {
 }
 
 func ensureDependencies(binDir string, force bool) error {
+	if modules.IsAndroid() {
+		if force {
+			_ = os.Remove(filepath.Join(binDir, ".ffmpeg_ok"))
+		}
+		if err := os.MkdirAll(binDir, 0755); err != nil {
+			return err
+		}
+		if err := modules.MissingAndroidDependencies(binDir, ytDlpBinaryName(), ffmpegBinaryName(), modules.IsTermux(), os.Getenv("PREFIX"), nil, exec.LookPath); err != nil {
+			return err
+		}
+		if err := preflightFFmpeg(binDir); err != nil {
+			return err
+		}
+		if force {
+			logOK("yt-dlp ready (Android/Termux)")
+			logOK("ffmpeg ready (Android/Termux)")
+		}
+		return nil
+	}
+
 	if force {
 		_ = os.RemoveAll(binDir)
 	}
@@ -426,7 +446,7 @@ func preflightFFmpeg(binDir string) error {
 		return nil
 	}
 
-	ffmpegPath := filepath.Join(binDir, ffmpegBinaryName())
+	ffmpegPath := modules.ResolveToolBinary(binDir, ffmpegBinaryName())
 	cmd := exec.Command(ffmpegPath, "-hide_banner", "-encoders")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -590,7 +610,7 @@ func interactiveWizard(cfg *Config) error {
 
 func printHelp() {
 	home, _ := os.UserHomeDir()
-	defaultDir := filepath.Join(home, "Downloads")
+	defaultDir := modules.DefaultDownloadsDir(home, modules.IsAndroid(), modules.DirExists, os.TempDir())
 	printHeader(defaultDir)
 
 	fmt.Println(`Usage:
@@ -631,10 +651,11 @@ no args will routed to interactive wizard.`)
 // ---------------------------------------------------------------------------
 
 func main() {
+	modules.InitAndroidRuntime()
 	initColors()
 
 	homeDir, _ := os.UserHomeDir()
-	defaultDownloads := filepath.Join(homeDir, "Downloads")
+	defaultDownloads := modules.DefaultDownloadsDir(homeDir, modules.IsAndroid(), modules.DirExists, os.TempDir())
 
 	cfg := &Config{
 		Format:     "mp4",
@@ -757,6 +778,10 @@ func main() {
 
 	if cfg.Clean {
 		cacheRoot := filepath.Dir(binDir)
+		if err := modules.SafeCleanRoot(cacheRoot, os.Getenv("PREFIX")); err != nil {
+			logErr(err.Error())
+			os.Exit(1)
+		}
 		logPhase(fmt.Sprintf("Cleaning cache directory: %s", cacheRoot))
 		if err := os.RemoveAll(cacheRoot); err != nil {
 			logErr(fmt.Sprintf("failed to clean cache: %v", err))

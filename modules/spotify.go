@@ -479,7 +479,7 @@ func downloadSpotifyTrack(cfg *Config, binDir string, track SpotifyTrack, trackN
 		return nil, fmt.Errorf("no search query for track %s", track.ID)
 	}
 
-	ytDlp := filepath.Join(binDir, ytDlpBinaryName())
+	ytDlp := resolveToolBinary(binDir, ytDlpBinaryName())
 	searchURL := fmt.Sprintf("ytsearch1:%s", query)
 
 	// Determine output directory
@@ -529,7 +529,7 @@ func downloadSpotifyTrack(cfg *Config, binDir string, track SpotifyTrack, trackN
 
 	args := []string{
 		"--newline",
-		"--ffmpeg-location", binDir,
+		"--ffmpeg-location", resolveFFmpegLocation(binDir),
 		"--output-na-placeholder", "",
 		"--no-keep-video",
 		"--no-write-thumbnail",

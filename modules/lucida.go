@@ -452,7 +452,7 @@ func embedCoverArtFFmpeg(binDir, audioPath, coverPath string) error {
 	if _, err := os.Stat(coverPath); err != nil {
 		return nil // No cover to embed
 	}
-	ffmpegBin := filepath.Join(binDir, ffmpegBinaryName())
+	ffmpegBin := resolveToolBinary(binDir, ffmpegBinaryName())
 	ext := filepath.Ext(audioPath)
 	tmpOut := strings.TrimSuffix(audioPath, ext) + ".tagged" + ext
 
@@ -501,7 +501,7 @@ func transcodeAudio(binDir, srcPath, targetFormat string) (string, error) {
 	}
 
 	destPath := strings.TrimSuffix(srcPath, filepath.Ext(srcPath)) + "." + targetFormat
-	ffmpegBin := filepath.Join(binDir, ffmpegBinaryName())
+	ffmpegBin := resolveToolBinary(binDir, ffmpegBinaryName())
 
 	var args []string
 	if strings.EqualFold(targetFormat, "mp3") {

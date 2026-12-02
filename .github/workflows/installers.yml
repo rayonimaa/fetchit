@@ -27,6 +27,30 @@ jobs:
           name: installers-linux
           path: dist/installers/*
 
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build Android static binaries and Termux .deb packages
+        run: |
+          mkdir -p dist/android
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-s -w" -o dist/android/fetchit-android-arm64-v8a .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -ldflags "-s -w" -o dist/android/fetchit-android-armeabi-v7a .
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/android/fetchit-android-x86_64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -ldflags "-s -w" -o dist/android/fetchit-android-x86 .
+          cp -f installers/android/README.md dist/android/README.md
+          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package -f installers/android/nfpm-termux-arm64-v8a.yaml -p deb -t dist/android/fetchit-termux-aarch64.deb
+          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package -f installers/android/nfpm-termux-armeabi-v7a.yaml -p deb -t dist/android/fetchit-termux-arm.deb
+          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package -f installers/android/nfpm-termux-x86_64.yaml -p deb -t dist/android/fetchit-termux-x86_64.deb
+          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package -f installers/android/nfpm-termux-x86.yaml -p deb -t dist/android/fetchit-termux-i686.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-kit
+          path: dist/android/*
+
   build-windows:
     runs-on: windows-latest
     steps:

@@ -847,12 +847,20 @@ func GetBinDir() (string, error) {
 	}
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
+		if IsAndroid() {
+			cacheDir = AndroidCacheDirFallback(os.Getenv, DirExists, os.TempDir())
+			if cacheDir != "" {
+				return filepath.Join(cacheDir, "fetchit", "bin"), nil
+			}
+		}
 		return "", err
 	}
 	return filepath.Join(cacheDir, "fetchit", "bin"), nil
 }
 
 var getBinDir = GetBinDir
+var resolveToolBinary = ResolveToolBinary
+var resolveFFmpegLocation = ResolveFFmpegLocation
 
 func YtDlpBinaryName() string {
 	if runtime.GOOS == "windows" {

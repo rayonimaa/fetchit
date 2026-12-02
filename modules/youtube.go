@@ -81,7 +81,7 @@ func checkIsPlaylist(binDir, url string, verbose bool) bool {
 		return false
 	}
 
-	ytDlp := filepath.Join(binDir, ytDlpBinaryName())
+	ytDlp := resolveToolBinary(binDir, ytDlpBinaryName())
 	cmd := exec.Command(ytDlp, "--flat-playlist", "--skip-download", "--print", "%(playlist_count)s", url)
 	out, err := cmd.Output()
 	if err != nil {
@@ -107,11 +107,11 @@ type ResolveInfo struct {
 
 // resolveMedia fetches metadata from yt-dlp without downloading the media.
 func resolveMedia(binDir, url string, debug bool) (*ResolveInfo, error) {
-	ytDlp := filepath.Join(binDir, ytDlpBinaryName())
+	ytDlp := resolveToolBinary(binDir, ytDlpBinaryName())
 	args := []string{
 		"--no-warnings",
 		"--skip-download",
-		"--ffmpeg-location", binDir,
+		"--ffmpeg-location", resolveFFmpegLocation(binDir),
 		"--print", "%(title)s",
 		"--print", "%(duration_string)s",
 		"--print", "%(uploader,channel|unknown)s",
@@ -220,7 +220,7 @@ func cleanupIntermediateFiles(finalPath string) {
 
 // runDownload downloads media from a YouTube or generic yt-dlp supported URL.
 func runDownload(cfg *Config, binDir, url string) ([]string, error) {
-	ytDlp := filepath.Join(binDir, ytDlpBinaryName())
+	ytDlp := resolveToolBinary(binDir, ytDlpBinaryName())
 
 	isPL := checkIsPlaylist(binDir, url, cfg.Verbose)
 
@@ -239,7 +239,7 @@ func runDownload(cfg *Config, binDir, url string) ([]string, error) {
 
 	args := []string{
 		"--newline",
-		"--ffmpeg-location", binDir,
+		"--ffmpeg-location", resolveFFmpegLocation(binDir),
 		"--output-na-placeholder", "",
 		"--no-keep-video",
 		"--no-write-thumbnail",
@@ -466,8 +466,8 @@ func isSegmentedProtocol(proto, rawURL string) bool {
 // runDownloadMultiResolved resolves metadata and direct URLs in a single yt-dlp --dump-json call,
 // notifies onResolved with track metadata before downloading, and uses a shared HTTP client.
 func runDownloadMultiResolved(cfg *Config, binDir, url string, onResolved func(*ResolveInfo)) ([]string, error) {
-	ytDlp := filepath.Join(binDir, ytDlpBinaryName())
-	ffmpegBin := filepath.Join(binDir, ffmpegBinaryName())
+	ytDlp := resolveToolBinary(binDir, ytDlpBinaryName())
+	ffmpegBin := resolveToolBinary(binDir, ffmpegBinaryName())
 
 	isPL := checkIsPlaylist(binDir, url, cfg.Verbose)
 
@@ -478,7 +478,7 @@ func runDownloadMultiResolved(cfg *Config, binDir, url string, onResolved func(*
 	dumpArgs := []string{
 		"--dump-json",
 		"--no-warnings",
-		"--ffmpeg-location", binDir,
+		"--ffmpeg-location", resolveFFmpegLocation(binDir),
 		"--output-na-placeholder", "",
 	}
 	if isPL {

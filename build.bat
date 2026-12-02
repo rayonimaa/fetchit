@@ -45,9 +45,46 @@ set GOARCH=arm64
 go build -ldflags "-s -w" -o dist\fetchit-darwin-arm64 .
 if errorlevel 1 exit /b 1
 
+if not exist "dist\android" mkdir dist\android
+
+echo Building dist\android\fetchit-android-arm64-v8a...
+set CGO_ENABLED=0
+set GOOS=linux
+set GOARCH=arm64
+set GOARM=
+go build -ldflags "-s -w" -o dist\android\fetchit-android-arm64-v8a .
+if errorlevel 1 exit /b 1
+
+echo Building dist\android\fetchit-android-armeabi-v7a...
+set CGO_ENABLED=0
+set GOOS=linux
+set GOARCH=arm
+set GOARM=7
+go build -ldflags "-s -w" -o dist\android\fetchit-android-armeabi-v7a .
+if errorlevel 1 exit /b 1
+set GOARM=
+
+echo Building dist\android\fetchit-android-x86_64...
+set CGO_ENABLED=0
+set GOOS=linux
+set GOARCH=amd64
+go build -ldflags "-s -w" -o dist\android\fetchit-android-x86_64 .
+if errorlevel 1 exit /b 1
+
+echo Building dist\android\fetchit-android-x86...
+set CGO_ENABLED=0
+set GOOS=linux
+set GOARCH=386
+go build -ldflags "-s -w" -o dist\android\fetchit-android-x86 .
+if errorlevel 1 exit /b 1
+
+copy /y installers\android\README.md dist\android\README.md >nul
+if errorlevel 1 exit /b 1
+
 set GOOS=
 set GOARCH=
 set CGO_ENABLED=
+set GOARM=
 if "%PKG_VERSION%"=="" set PKG_VERSION=1.3.0
 if not exist "dist\installers" mkdir dist\installers
 
@@ -65,6 +102,19 @@ for %%a in (amd64 arm64) do (
     %NFPM_CMD% package -f installers\nfpm-%%a.yaml -p rpm -t dist\installers\fetchit-linux-%%a.rpm
     if errorlevel 1 exit /b 1
 )
+
+echo Packaging Termux aarch64 ^(.deb^)...
+%NFPM_CMD% package -f installers\android\nfpm-termux-arm64-v8a.yaml -p deb -t dist\android\fetchit-termux-aarch64.deb
+if errorlevel 1 exit /b 1
+echo Packaging Termux arm ^(.deb^)...
+%NFPM_CMD% package -f installers\android\nfpm-termux-armeabi-v7a.yaml -p deb -t dist\android\fetchit-termux-arm.deb
+if errorlevel 1 exit /b 1
+echo Packaging Termux x86_64 ^(.deb^)...
+%NFPM_CMD% package -f installers\android\nfpm-termux-x86_64.yaml -p deb -t dist\android\fetchit-termux-x86_64.deb
+if errorlevel 1 exit /b 1
+echo Packaging Termux i686 ^(.deb^)...
+%NFPM_CMD% package -f installers\android\nfpm-termux-x86.yaml -p deb -t dist\android\fetchit-termux-i686.deb
+if errorlevel 1 exit /b 1
 
 set "ISCC_EXE="
 where iscc >nul 2>&1 && set "ISCC_EXE=iscc"

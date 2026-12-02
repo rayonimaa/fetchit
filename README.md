@@ -62,7 +62,7 @@ Subsequent runs are instant.
 
 ## Native Installers
 
-Packaging manifests live in `installers/` and emit artifacts to `dist/installers/` without bundling `yt-dlp`/`ffmpeg` (see `installers/README.md`).
+Packaging manifests live in `installers/` and emit artifacts to `dist/installers/` (and the Android/Termux kit to `dist/android/`) without bundling `yt-dlp`/`ffmpeg` (see `installers/README.md` and `installers/android/README.md`).
 
 > [!NOTE]
 > Release installers and standalone binaries are unsigned: Windows SmartScreen requires **More info → Run anyway**, and macOS Gatekeeper requires **System Settings → Privacy & Security → Open Anyway** (or `xattr -dr com.apple.quarantine /usr/local/bin/fetchit`).
