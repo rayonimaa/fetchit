@@ -1,6 +1,7 @@
 package modules
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/errgroup"
 )
 
 // ---------------------------------------------------------------------------
@@ -164,12 +167,30 @@ func tryLucidaTidalDownload(cfg *Config, binDir string, client *http.Client, tid
 			continue
 		}
 
-		if err := streamLucidaAudio(client, cfg, handoffResp.Server, handoffResp.Handoff, destPath, &spinnerIdx); err != nil {
-			if len(tracksToDownload) == 1 || (i == 0 && len(tracksToDownload) > 1) {
-				return nil, fmt.Errorf("audio stream failed: %w", err)
+		// If the track has a direct URL from Lucida, prefer ChunkDownloader; otherwise stream.
+		dlURL := fmt.Sprintf("https://%s.lucida.to/api/fetch/request/%s/download", handoffResp.Server, handoffResp.Handoff)
+		dl := &ChunkDownloader{
+			URL:         dlURL,
+			Connections: cfg.Connections,
+			Client:      NewChunkHTTPClient(cfg.Connections),
+		}
+		dlCtx := context.Background()
+		dlErr := dl.Download(dlCtx, destPath, func(done, total int64) {
+			if total > 0 && isTerminalStdout && !cfg.Verbose {
+				pct := float64(done) / float64(total) * 100.0
+				idx := atomic.AddInt32(&spinnerIdx, 1)
+				drawProgressBar(int(idx), pct, "", "", "downloading TIDAL stream…")
 			}
-			logWarn(fmt.Sprintf("streaming failed for '%s': %v", trk.Title, err))
-			continue
+		})
+		if dlErr != nil {
+			// Fall back to streamLucidaAudio on ChunkDownloader failure.
+			if streamErr := streamLucidaAudio(client, cfg, handoffResp.Server, handoffResp.Handoff, destPath, &spinnerIdx); streamErr != nil {
+				if len(tracksToDownload) == 1 || (i == 0 && len(tracksToDownload) > 1) {
+					return nil, fmt.Errorf("audio stream failed: %w", streamErr)
+				}
+				logWarn(fmt.Sprintf("streaming failed for '%s': %v", trk.Title, streamErr))
+				continue
+			}
 		}
 
 		// Artwork
@@ -824,34 +845,63 @@ func downloadOfficialTidalTrack(client *http.Client, cfg *Config, token string, 
 			}
 		}
 	} else {
-		// DASH MPD XML
+		// DASH MPD XML — fetch segments with bounded concurrency, write in order.
 		segments, err := parseDashManifest(manifestStr)
 		if err != nil {
 			return fmt.Errorf("failed to parse DASH manifest: %w", err)
 		}
 
 		totalSegs := len(segments)
-		for sIdx, segURL := range segments {
-			segReq, err := http.NewRequest("GET", segURL, nil)
-			if err != nil {
-				return err
-			}
-			segResp, err := client.Do(segReq)
-			if err != nil {
-				return err
-			}
+		const maxConcurrentSegs = 4
 
-			if segResp.StatusCode != http.StatusOK {
-				segResp.Body.Close()
-				return fmt.Errorf("segment %d HTTP %d", sIdx, segResp.StatusCode)
-			}
+		// Pre-fetch segments in parallel with semaphore; collect in order.
+		type segResult struct {
+			data []byte
+			err  error
+		}
+		results := make([]segResult, totalSegs)
+		sem := make(chan struct{}, maxConcurrentSegs)
 
-			_, cErr := io.Copy(out, segResp.Body)
-			segResp.Body.Close()
-			if cErr != nil {
-				return cErr
-			}
+		eg, _ := errgroup.WithContext(context.Background())
+		for sIdx := range segments {
+			sIdx := sIdx
+			segURL := segments[sIdx]
+			eg.Go(func() error {
+				sem <- struct{}{}
+				defer func() { <-sem }()
 
+				segReq, err := http.NewRequest("GET", segURL, nil)
+				if err != nil {
+					results[sIdx] = segResult{err: err}
+					return nil
+				}
+				segResp, err := client.Do(segReq)
+				if err != nil {
+					results[sIdx] = segResult{err: err}
+					return nil
+				}
+				defer segResp.Body.Close()
+				if segResp.StatusCode != http.StatusOK {
+					results[sIdx] = segResult{err: fmt.Errorf("segment %d HTTP %d", sIdx, segResp.StatusCode)}
+					return nil
+				}
+				data, rErr := io.ReadAll(segResp.Body)
+				results[sIdx] = segResult{data: data, err: rErr}
+				return nil
+			})
+		}
+		if err := eg.Wait(); err != nil {
+			return err
+		}
+
+		// Write segments in order.
+		for sIdx, res := range results {
+			if res.err != nil {
+				return res.err
+			}
+			if _, wErr := out.Write(res.data); wErr != nil {
+				return wErr
+			}
 			if isTerminalStdout && !cfg.Verbose {
 				pct := float64(sIdx+1) / float64(totalSegs) * 100.0
 				idx := atomic.AddInt32(spinnerIdx, 1)

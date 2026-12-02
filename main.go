@@ -13,137 +13,47 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/ulikunitz/xz"
-	"golang.org/x/term"
 
 	"fetchit/modules"
 )
 
 // ANSI color palette
 var (
-	colReset  = "\033[0m"
-	colDim    = "\033[2m"
-	colBold   = "\033[1m"
-	colAccent = "\033[38;5;39m"
-	colGreen  = "\033[38;5;42m"
-	colAmber  = "\033[38;5;214m"
-	colRed    = "\033[38;5;203m"
-	colGutter = "\033[38;5;240m"
-	colText   = "\033[38;5;252m"
-	colMuted  = "\033[38;5;245m"
-)
+	colReset  = modules.ColReset
+	colDim    = modules.ColDim
+	colBold   = modules.ColBold
+	colAccent = modules.ColAccent
+	colGreen  = modules.ColGreen
+	colAmber  = modules.ColAmber
+	colRed    = modules.ColRed
+	colGutter = modules.ColGutter
+	colText   = modules.ColText
+	colMuted  = modules.ColMuted
 
-var (
-	isTerminalStdout bool
-	isTerminalStdin  bool
-	spinnerChars     = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	isTerminalStdout = modules.IsTerminalStdout
+	isTerminalStdin  = modules.IsTerminalStdin
+	spinnerChars     = modules.SpinnerChars
 )
 
 func initColors() {
-	isTerminalStdout = term.IsTerminal(int(os.Stdout.Fd()))
-	isTerminalStdin = term.IsTerminal(int(os.Stdin.Fd()))
-
-	noColor := os.Getenv("NO_COLOR") != ""
-	termEnv := os.Getenv("TERM")
-
-	if !isTerminalStdout || noColor || termEnv == "dumb" {
-		colReset = ""
-		colDim = ""
-		colBold = ""
-		colAccent = ""
-		colGreen = ""
-		colAmber = ""
-		colRed = ""
-		colGutter = ""
-		colText = ""
-		colMuted = ""
-	}
-}
-
-// runeWidth returns 2 for East Asian Wide/Fullwidth runes, 0 for combining marks, 1 otherwise.
-func runeWidth(r rune) int {
-	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
-		return 0
-	}
-	// Broad East Asian ranges: CJK Unified Ideographs, Hangul, Fullwidth ASCII, etc.
-	if (r >= 0x1100 && r <= 0x115F) ||
-		(r >= 0x2E80 && r <= 0xA4CF && r != 0x303F) ||
-		(r >= 0xAC00 && r <= 0xD7A3) ||
-		(r >= 0xF900 && r <= 0xFAFF) ||
-		(r >= 0xFE10 && r <= 0xFE19) ||
-		(r >= 0xFE30 && r <= 0xFE6F) ||
-		(r >= 0xFF00 && r <= 0xFF60) ||
-		(r >= 0xFFE0 && r <= 0xFFE6) ||
-		(r >= 0x20000 && r <= 0x2FFFD) ||
-		(r >= 0x30000 && r <= 0x3FFFD) {
-		return 2
-	}
-	return 1
-}
-
-func stringWidth(s string) int {
-	w := 0
-	for _, r := range s {
-		w += runeWidth(r)
-	}
-	return w
-}
-
-func truncateString(s string, maxCols int) string {
-	w := 0
-	var res []rune
-	for _, r := range s {
-		rw := runeWidth(r)
-		if w+rw > maxCols {
-			if maxCols >= 3 && len(res) > 0 {
-				// add ellipsis if room
-				return string(res) + "…"
-			}
-			return string(res)
-		}
-		res = append(res, r)
-		w += rw
-	}
-	return string(res)
-}
-
-// Log styles
-func logPhase(msg string) {
-	fmt.Printf("  • %s%s%s\n", colBold, msg, colReset)
-}
-
-func logSub(msg string) {
-	fmt.Printf("  │ %s%s%s\n", colMuted, msg, colReset)
-}
-
-func logSubKV(label, val string) {
-	paddedLabel := label
-	if len(paddedLabel) < 9 {
-		paddedLabel = paddedLabel + strings.Repeat(" ", 9-len(paddedLabel))
-	}
-	fmt.Printf("  │ %s%s %s%s%s\n", colMuted, paddedLabel, colText, val, colReset)
-}
-
-func logTool(argv string) {
-	fmt.Printf("  ↳ %s%s%s\n", colDim, argv, colReset)
-}
-
-func logOK(msg string) {
-	fmt.Printf("  ✓ %s%s%s\n", colText, msg, colReset)
-}
-
-func logErr(msg string) {
-	fmt.Printf("  ✗ %s%s%s\n", colText, msg, colReset)
-}
-
-func logWarn(msg string) {
-	fmt.Printf("  △ %s%s%s\n", colText, msg, colReset)
+	modules.InitColors()
+	colReset = modules.ColReset
+	colDim = modules.ColDim
+	colBold = modules.ColBold
+	colAccent = modules.ColAccent
+	colGreen = modules.ColGreen
+	colAmber = modules.ColAmber
+	colRed = modules.ColRed
+	colGutter = modules.ColGutter
+	colText = modules.ColText
+	colMuted = modules.ColMuted
+	isTerminalStdout = modules.IsTerminalStdout
+	isTerminalStdin = modules.IsTerminalStdin
 }
 
 func printHeader(outDir string) {
@@ -200,51 +110,46 @@ var (
 	resolvePath          = modules.ResolvePath
 	moveFile             = modules.MoveFile
 
+	runeWidth      = modules.RuneWidth
+	stringWidth    = modules.StringWidth
+	truncateString = modules.TruncateString
+
+	logPhase = modules.LogPhase
+	logSub   = modules.LogSub
+	logSubKV = modules.LogSubKV
+	logTool  = modules.LogTool
+	logOK    = modules.LogOK
+	logErr   = modules.LogErr
+	logWarn  = modules.LogWarn
+
+	getBinDir         = modules.GetBinDir
+	ytDlpBinaryName   = modules.YtDlpBinaryName
+	ffmpegBinaryName  = modules.FFmpegBinaryName
+	ffprobeBinaryName = modules.FFprobeBinaryName
+
+	drawProgressBar = modules.DrawProgressBar
+	clearLine       = modules.ClearLine
+	parsePercent    = modules.ParsePercent
+
+	runCheckbox      = modules.RunCheckbox
+	runWizardText    = modules.RunWizardText
+	runMultiCheckbox = modules.RunMultiCheckbox
+
 	isSpotifyURL       = modules.IsSpotifyURL
 	runSpotifyDownload = modules.RunSpotifyDownload
 	isTidalURL         = modules.IsTidalURL
 	runTidalDownload   = modules.RunTidalDownload
 	isQobuzURL         = modules.IsQobuzURL
 	runQobuzDownload   = modules.RunQobuzDownload
-	runDownload        = modules.RunDownload
-	resolveMedia       = modules.ResolveMedia
+	runDownload              = modules.RunDownload
+	runDownloadMulti         = modules.RunDownloadMulti
+	runDownloadMultiResolved = modules.RunDownloadMultiResolved
+	resolveMedia             = modules.ResolveMedia
 	checkIsPlaylist    = modules.CheckIsPlaylist
 	parseLinkInput     = modules.ParseLinkInput
 	parseLinks         = modules.ParseLinks
 	runWizardLinkInput = modules.RunWizardLinkInput
 )
-
-func getBinDir() (string, error) {
-	if custom := os.Getenv("FETCHIT_HOME"); custom != "" {
-		return filepath.Join(custom, "bin"), nil
-	}
-	cacheDir, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(cacheDir, "fetchit", "bin"), nil
-}
-
-func ytDlpBinaryName() string {
-	if runtime.GOOS == "windows" {
-		return "yt-dlp.exe"
-	}
-	return "yt-dlp"
-}
-
-func ffmpegBinaryName() string {
-	if runtime.GOOS == "windows" {
-		return "ffmpeg.exe"
-	}
-	return "ffmpeg"
-}
-
-func ffprobeBinaryName() string {
-	if runtime.GOOS == "windows" {
-		return "ffprobe.exe"
-	}
-	return "ffprobe"
-}
 
 func ytDlpDownloadURL() (string, error) {
 	base := "https://github.com/yt-dlp/yt-dlp/releases/latest/download/"
@@ -537,300 +442,6 @@ func preflightFFmpeg(binDir string) error {
 	return nil
 }
 
-// ---------------------------------------------------------------------------
-// Terminal Progress UI
-// ---------------------------------------------------------------------------
-
-func drawProgressBar(spinnerIdx int, pct float64, speed, eta, status string) {
-	if !isTerminalStdout {
-		return
-	}
-	totalBars := 20
-	filled := int(float64(totalBars) * (pct / 100.0))
-	if filled > totalBars {
-		filled = totalBars
-	}
-	if filled < 0 {
-		filled = 0
-	}
-	empty := totalBars - filled
-
-	bar := strings.Repeat("█", filled) + strings.Repeat("░", empty)
-	sp := spinnerChars[spinnerIdx%len(spinnerChars)]
-
-	pctStr := fmt.Sprintf("%3.0f%%", pct)
-	if pct < 0 {
-		pctStr = " --%"
-	}
-	if speed == "" {
-		speed = "--.-KiB/s"
-	}
-	if eta == "" {
-		eta = "--:--"
-	}
-	if status == "" {
-		status = "fetching media…"
-	}
-
-	line := fmt.Sprintf("\r\033[K  %s%s%s  %s%s%s   %s  · %s  · eta %s  %s│%s %s%s%s",
-		colAccent, sp, colReset,
-		colAccent, bar, colReset,
-		pctStr, speed, eta,
-		colGutter, colReset,
-		colMuted, status, colReset)
-	fmt.Print(line)
-}
-
-func clearLine() {
-	if isTerminalStdout {
-		fmt.Print("\r\033[K")
-	}
-}
-
-func parsePercent(s string) float64 {
-	s = strings.TrimSpace(s)
-	s = strings.TrimSuffix(s, "%")
-	val, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return -1
-	}
-	return val
-}
-
-// ---------------------------------------------------------------------------
-// Interactive Wizard – checkbox-style UI
-// ---------------------------------------------------------------------------
-
-// runCheckbox presents a single-select radio-style checkbox list.
-// The cursor row is highlighted in accent blue with a filled [✓].
-// All other rows show a dim [ ] unchecked box.
-// Returns the selected option value.
-func runCheckbox(prompt string, options []string, defaultIdx int) (string, error) {
-	if !isTerminalStdin || !isTerminalStdout {
-		fmt.Printf("  • %s\r\n", prompt)
-		for i, opt := range options {
-			marker := "[ ]"
-			if i == defaultIdx {
-				marker = "[✓]"
-			}
-			fmt.Printf("    %s %d) %s\r\n", marker, i+1, opt)
-		}
-		fmt.Print("  Choice [1]: ")
-		var input string
-		fmt.Scanln(&input)
-		input = strings.TrimSpace(input)
-		idx := defaultIdx
-		if input != "" {
-			if v, err := strconv.Atoi(input); err == nil && v >= 1 && v <= len(options) {
-				idx = v - 1
-			}
-		}
-		res := options[idx]
-		fmt.Printf("  %s✓%s %s: %s%s%s\r\n", colGreen, colReset, prompt, colAccent, res, colReset)
-		return res, nil
-	}
-
-	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
-	if err != nil {
-		return options[defaultIdx], err
-	}
-	defer term.Restore(int(os.Stdin.Fd()), oldState)
-
-	cursor := defaultIdx
-	if cursor < 0 || cursor >= len(options) {
-		cursor = 0
-	}
-	numOptions := len(options)
-
-	draw := func() {
-		out := fmt.Sprintf("\r  %s•%s %s%s%s\r\n", colBold, colReset, colBold, prompt, colReset)
-		for i, opt := range options {
-			if i == cursor {
-				// Checked, full accent row
-				out += fmt.Sprintf("\r    %s[✓] %s%s\r\n", colAccent, opt, colReset)
-			} else {
-				out += fmt.Sprintf("\r    %s[ ] %s%s\r\n", colMuted, opt, colReset)
-			}
-		}
-		os.Stdout.WriteString(out)
-	}
-
-	clearMenu := func() {
-		linesToClear := numOptions + 1
-		for i := 0; i < linesToClear; i++ {
-			os.Stdout.WriteString("\033[A\r\033[K")
-		}
-	}
-
-	draw()
-
-	buf := make([]byte, 16)
-	for {
-		n, err := os.Stdin.Read(buf)
-		if err != nil {
-			return options[cursor], err
-		}
-		if n == 1 {
-			switch buf[0] {
-			case 3: // Ctrl+C
-				clearMenu()
-				return "", errors.New("interrupted")
-			case 13, 10: // Enter
-				chosen := options[cursor]
-				clearMenu()
-				term.Restore(int(os.Stdin.Fd()), oldState)
-				fmt.Printf("  %s✓%s %s: %s%s%s\r\n", colGreen, colReset, prompt, colAccent, chosen, colReset)
-				return chosen, nil
-			}
-		} else if n >= 3 && buf[0] == 27 && buf[1] == 91 {
-			switch buf[2] {
-			case 'A': // Up
-				cursor = (cursor - 1 + numOptions) % numOptions
-			case 'B': // Down
-				cursor = (cursor + 1) % numOptions
-			}
-			clearMenu()
-			draw()
-		}
-	}
-}
-
-// runWizardText reads a plain text answer from the user.
-func runWizardText(prompt, defaultValue string) (string, error) {
-	// Restore normal mode if in TTY (MakeRaw not active here, but just in case)
-	if defaultValue != "" {
-		fmt.Printf("  %s•%s %s %s[%s]%s: ", colBold, colReset, prompt, colMuted, defaultValue, colReset)
-	} else {
-		fmt.Printf("  %s•%s %s: ", colBold, colReset, prompt)
-	}
-	reader := bufio.NewReader(os.Stdin)
-	text, err := reader.ReadString('\n')
-	if err != nil && len(text) == 0 {
-		return defaultValue, err
-	}
-	text = strings.TrimSpace(text)
-	if text == "" {
-		text = defaultValue
-	}
-	fmt.Printf("  %s✓%s %s: %s%s%s\r\n", colGreen, colReset, prompt, colAccent, text, colReset)
-	return text, nil
-}
-
-// runMultiCheckbox presents a multi-select togglable checkbox list.
-// Space toggles, Enter confirms. Returns indices of checked items.
-func runMultiCheckbox(prompt string, options []string, checked []bool) ([]bool, error) {
-	if !isTerminalStdin || !isTerminalStdout {
-		fmt.Printf("  • %s (space=toggle, enter=confirm)\r\n", prompt)
-		for i, opt := range options {
-			marker := "[ ]"
-			if i < len(checked) && checked[i] {
-				marker = "[✓]"
-			}
-			fmt.Printf("    %s %d) %s\r\n", marker, i+1, opt)
-		}
-		fmt.Print("  Toggles (e.g. 1 3): ")
-		var input string
-		reader := bufio.NewReader(os.Stdin)
-		input, _ = reader.ReadString('\n')
-		input = strings.TrimSpace(input)
-		for _, tok := range strings.Fields(input) {
-			if v, err := strconv.Atoi(tok); err == nil && v >= 1 && v <= len(options) {
-				checked[v-1] = !checked[v-1]
-			}
-		}
-		return checked, nil
-	}
-
-	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
-	if err != nil {
-		return checked, err
-	}
-	defer term.Restore(int(os.Stdin.Fd()), oldState)
-
-	cursor := 0
-	numOptions := len(options)
-
-	draw := func() {
-		out := fmt.Sprintf("\r  %s•%s %s%s%s %s(↑↓ move · space toggle · enter confirm)%s\r\n",
-			colBold, colReset, colBold, prompt, colReset, colMuted, colReset)
-		for i, opt := range options {
-			isChecked := i < len(checked) && checked[i]
-			box := "[ ]"
-			if isChecked {
-				box = "[✓]"
-			}
-			if i == cursor {
-				if isChecked {
-					out += fmt.Sprintf("\r    %s%s %s%s\r\n", colAccent, box, opt, colReset)
-				} else {
-					out += fmt.Sprintf("\r    %s%s%s %s%s\r\n", colAccent, box, colReset, opt, colReset)
-				}
-			} else {
-				if isChecked {
-					out += fmt.Sprintf("\r    %s%s %s%s\r\n", colAccent, box, opt, colReset)
-				} else {
-					out += fmt.Sprintf("\r    %s%s %s%s\r\n", colMuted, box, opt, colReset)
-				}
-			}
-		}
-		os.Stdout.WriteString(out)
-	}
-
-	clearMenu := func() {
-		linesToClear := numOptions + 1
-		for i := 0; i < linesToClear; i++ {
-			os.Stdout.WriteString("\033[A\r\033[K")
-		}
-	}
-
-	draw()
-
-	buf := make([]byte, 16)
-	for {
-		n, err := os.Stdin.Read(buf)
-		if err != nil {
-			return checked, err
-		}
-		if n == 1 {
-			switch buf[0] {
-			case 3: // Ctrl+C
-				clearMenu()
-				return checked, errors.New("interrupted")
-			case 32: // Space – toggle
-				if cursor < len(checked) {
-					checked[cursor] = !checked[cursor]
-				}
-				clearMenu()
-				draw()
-			case 13, 10: // Enter – confirm
-				clearMenu()
-				term.Restore(int(os.Stdin.Fd()), oldState)
-				// Print summary of what was selected
-				var selected []string
-				for i, opt := range options {
-					if i < len(checked) && checked[i] {
-						selected = append(selected, opt)
-					}
-				}
-				if len(selected) == 0 {
-					selected = []string{"(none)"}
-				}
-				fmt.Printf("  %s✓%s %s: %s%s%s\r\n", colGreen, colReset, prompt, colAccent, strings.Join(selected, ", "), colReset)
-				return checked, nil
-			}
-		} else if n >= 3 && buf[0] == 27 && buf[1] == 91 {
-			switch buf[2] {
-			case 'A': // Up
-				cursor = (cursor - 1 + numOptions) % numOptions
-			case 'B': // Down
-				cursor = (cursor + 1) % numOptions
-			}
-			clearMenu()
-			draw()
-		}
-	}
-}
-
 func interactiveWizard(cfg *Config) error {
 	fmt.Printf("\r\n")
 
@@ -1006,6 +617,9 @@ Options:
   -n, --dry-run          give resolved yt-dlp argv, don't download
   --no-artist            omit artist from output filename
   --no-numbering         omit track numbering in playlist downloads
+  -x, --connections int  parallel connections for chunked download (default 8)
+  --min-split-size <sz>  minimum file size to split, e.g. 10M, 5M (default 10M)
+  --no-multithread       disable parallel chunked downloader (use yt-dlp directly)
   -h, --help             list command
   --version              version installed
 
@@ -1037,6 +651,9 @@ func main() {
 	var includeAlbumFlag bool
 	var numberingFlag bool
 	var noNumberingFlag bool
+	var connectionsFlag int
+	var minSplitSizeStr string
+	var noMultithreadFlag bool
 
 	fs := flag.NewFlagSet("fetchit", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -1071,6 +688,10 @@ func main() {
 	fs.BoolVar(&showHelp, "h", false, "")
 	fs.BoolVar(&showHelp, "help", false, "")
 	fs.BoolVar(&showVersion, "version", false, "")
+	fs.IntVar(&connectionsFlag, "x", 8, "")
+	fs.IntVar(&connectionsFlag, "connections", 8, "")
+	fs.StringVar(&minSplitSizeStr, "min-split-size", "10M", "")
+	fs.BoolVar(&noMultithreadFlag, "no-multithread", false, "")
 
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -1118,6 +739,14 @@ func main() {
 
 	if cfg.Debug {
 		cfg.Verbose = true
+	}
+
+	cfg.Connections = connectionsFlag
+	cfg.NoMultithread = noMultithreadFlag
+	if minSplitSizeStr != "" {
+		if sz, szErr := modules.ParseSplitSize(minSplitSizeStr); szErr == nil {
+			cfg.MinSplitSize = sz
+		}
 	}
 
 	binDir, err := getBinDir()
@@ -1206,28 +835,39 @@ func main() {
 
 		logPhase(fmt.Sprintf("[%d/%d] Resolving %s", idx+1, len(cfg.URLs), url))
 
-		info, err := resolveMedia(binDir, url, cfg.Debug)
-		if err != nil {
-			if cfg.Verbose {
-				logWarn(fmt.Sprintf("could not resolve: %v", err))
-			} else {
-				logWarn("could not resolve — skipping")
+		printMeta := func(info *modules.ResolveInfo) {
+			if info == nil {
+				return
 			}
-			failedCount++
-			continue
+			if info.Title != "" {
+				logSubKV("title", truncateString(info.Title, 40))
+			}
+			if info.Duration != "" && info.Duration != "NA" {
+				logSubKV("duration", info.Duration)
+			}
+			if info.Channel != "" && info.Channel != "unknown" {
+				logSubKV("channel", info.Channel)
+			}
 		}
 
-		if info.Title != "" {
-			logSubKV("title", truncateString(info.Title, 40))
+		var saved []string
+		var dlErr error
+		if cfg.NoMultithread {
+			info, err := resolveMedia(binDir, url, cfg.Debug)
+			if err != nil {
+				if cfg.Verbose {
+					logWarn(fmt.Sprintf("could not resolve: %v", err))
+				} else {
+					logWarn("could not resolve — skipping")
+				}
+				failedCount++
+				continue
+			}
+			printMeta(info)
+			saved, dlErr = runDownload(cfg, binDir, url)
+		} else {
+			saved, dlErr = runDownloadMultiResolved(cfg, binDir, url, printMeta)
 		}
-		if info.Duration != "" && info.Duration != "NA" {
-			logSubKV("duration", info.Duration)
-		}
-		if info.Channel != "" && info.Channel != "unknown" {
-			logSubKV("channel", info.Channel)
-		}
-
-		saved, dlErr := runDownload(cfg, binDir, url)
 		if dlErr != nil {
 			failedCount++
 		}

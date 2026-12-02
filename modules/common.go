@@ -836,6 +836,9 @@ type Config struct {
 	Country           string
 	CFClearance       string
 	UserAgent         string
+	Connections       int
+	MinSplitSize      int64
+	NoMultithread     bool
 }
 
 func GetBinDir() (string, error) {
