@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="fetchit_primary">#0F766E</color>
+    <color name="fetchit_on_primary">#FFFFFF</color>
+    <color name="fetchit_primary_container">#CCFBF1</color>
+    <color name="fetchit_on_primary_container">#134E4A</color>
+    <color name="fetchit_secondary">#0284C7</color>
+    <color name="fetchit_surface">#F8FAFC</color>
+    <color name="fetchit_card">#FFFFFF</color>
+    <color name="fetchit_terminal_bg">#0F172A</color>
+    <color name="fetchit_terminal_fg">#E2E8F0</color>
+</resources>

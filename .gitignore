@@ -13,3 +13,15 @@ dist/
 *.out
 CODEBASE.md
 .claude/
+
+# Android Gradle & native runtime artifacts
+android/local.properties
+android/.gradle/
+android/.kotlin/
+android/build/
+android/*/build/
+android/.runtime-cache/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/runtime/
+android/keystore/
+.tmp-avd/

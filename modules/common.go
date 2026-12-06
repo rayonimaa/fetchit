@@ -821,21 +821,28 @@ var moveFile = MoveFile
 // ---------------------------------------------------------------------------
 
 type Config struct {
-	Format            string
-	Quality           string
-	OutputDir         string
-	Verbose           bool
-	Debug             bool
-	Bootstrap         bool
-	Clean             bool
-	AssumeYes         bool
-	DryRun            bool
-	URLs              []string
-	NamingOpts        RenameOptions
-	ExplicitNumbering bool
-	Country           string
-	CFClearance       string
-	UserAgent         string
+	Format             string
+	Quality            string
+	OutputDir          string
+	Verbose            bool
+	Debug              bool
+	Bootstrap          bool
+	Clean              bool
+	AssumeYes          bool
+	DryRun             bool
+	URLs               []string
+	NamingOpts         RenameOptions
+	ExplicitNumbering  bool
+	Country            string
+	CFClearance        string
+	UserAgent          string
+	Connections        int
+	MinSplitSize       int64
+	NoMultithread      bool
+	NoTags             bool
+	NoCover            bool
+	VerifyMetadata     bool
+	FingerprintBackend string
 }
 
 func GetBinDir() (string, error) {
@@ -844,12 +851,20 @@ func GetBinDir() (string, error) {
 	}
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
+		if IsAndroid() {
+			cacheDir = AndroidCacheDirFallback(os.Getenv, DirExists, os.TempDir())
+			if cacheDir != "" {
+				return filepath.Join(cacheDir, "fetchit", "bin"), nil
+			}
+		}
 		return "", err
 	}
 	return filepath.Join(cacheDir, "fetchit", "bin"), nil
 }
 
 var getBinDir = GetBinDir
+var resolveToolBinary = ResolveToolBinary
+var resolveFFmpegLocation = ResolveFFmpegLocation
 
 func YtDlpBinaryName() string {
 	if runtime.GOOS == "windows" {

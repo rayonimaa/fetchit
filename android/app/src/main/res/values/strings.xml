@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FetchIt</string>
+    <string name="urls_hint">Paste YouTube, Spotify, Tidal, Qobuz, or direct URL(s)</string>
+    <string name="paste_btn">Paste</string>
+    <string name="clear_btn">Clear</string>
+    <string name="mode_video">Video</string>
+    <string name="mode_audio">Audio</string>
+    <string name="format_label">Format</string>
+    <string name="quality_label">Quality</string>
+    <string name="start_download">Download</string>
+    <string name="stop_download">Stop</string>
+    <string name="copy_logs">Copy Log</string>
+    <string name="saved_header">Downloads/FetchIt</string>
+    <string name="refresh_btn">Refresh</string>
+    <string name="no_saved_files">No downloaded files yet. Saved media appears in Downloads/FetchIt.</string>
+    <string name="status_idle">Ready</string>
+    <string name="open_btn">Open</string>
+    <string name="share_btn">Share</string>
+    <string name="delete_btn">Delete</string>
+    <string name="notification_channel_name">Downloads</string>
+    <string name="notification_channel_desc">Background media download progress</string>
+</resources>

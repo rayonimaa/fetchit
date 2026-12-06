@@ -1,0 +1,124 @@
+name: Build Installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build binaries and Linux installers
+        run: |
+          mkdir -p dist dist/installers
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" go build -ldflags "-s -w" -o "dist/fetchit-linux-${arch}" .
+            go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package -f "installers/nfpm-${arch}.yaml" -p deb -t "dist/installers/fetchit-linux-${arch}.deb"
+            go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package -f "installers/nfpm-${arch}.yaml" -p rpm -t "dist/installers/fetchit-linux-${arch}.rpm"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-linux
+          path: dist/installers/*
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build Android static binaries and Termux .deb packages
+        run: |
+          mkdir -p dist/android
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-s -w" -o dist/android/fetchit-android-arm64-v8a .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -ldflags "-s -w" -o dist/android/fetchit-android-armeabi-v7a .
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o dist/android/fetchit-android-x86_64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -ldflags "-s -w" -o dist/android/fetchit-android-x86 .
+          cp -f installers/android/README.md dist/android/README.md
+          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package -f installers/android/nfpm-termux-arm64-v8a.yaml -p deb -t dist/android/fetchit-termux-aarch64.deb
+          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package -f installers/android/nfpm-termux-armeabi-v7a.yaml -p deb -t dist/android/fetchit-termux-arm.deb
+          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package -f installers/android/nfpm-termux-x86_64.yaml -p deb -t dist/android/fetchit-termux-x86_64.deb
+          go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0 package -f installers/android/nfpm-termux-x86.yaml -p deb -t dist/android/fetchit-termux-i686.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-kit
+          path: dist/android/*
+
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK components (API 35 + NDK)
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+      - name: Build Android APKs
+        run: |
+          chmod +x build-apk.sh
+          ./build-apk.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist/android/apk/*.apk
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install Inno Setup
+        run: choco install innosetup -y
+      - name: Build binaries and Windows installers
+        shell: cmd
+        run: |
+          if not exist dist mkdir dist
+          if not exist dist\installers mkdir dist\installers
+          set CGO_ENABLED=0
+          set GOOS=windows
+          set GOARCH=amd64
+          go build -ldflags "-s -w" -o dist\fetchit-windows-amd64.exe .
+          set GOARCH=arm64
+          go build -ldflags "-s -w" -o dist\fetchit-windows-arm64.exe .
+          "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DArch=amd64 installers\windows\fetchit.iss
+          "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DArch=arm64 installers\windows\fetchit.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-windows
+          path: dist/installers/*
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build binaries and macOS .pkg installers
+        run: |
+          mkdir -p dist dist/installers
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH="${arch}" go build -ldflags "-s -w" -o "dist/fetchit-darwin-${arch}" .
+          done
+          chmod +x installers/macos/build-pkg.sh
+          ./installers/macos/build-pkg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-macos
+          path: dist/installers/*
