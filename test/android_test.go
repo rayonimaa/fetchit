@@ -109,6 +109,67 @@ func TestResolveToolPathAndMissingAndroidDeps(t *testing.T) {
 	}
 }
 
+func TestResolveToolBinaryEnvOverrides(t *testing.T) {
+	tmp := t.TempDir()
+	binDir := filepath.Join(tmp, "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate Termux tools installed in $PREFIX/bin; env overrides must win cleanly while unset names preserve Termux lookup.
+	prefix := filepath.Join(tmp, "termux-usr")
+	termuxBin := filepath.Join(prefix, "bin")
+	if err := os.MkdirAll(termuxBin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	termuxFfprobe := filepath.Join(termuxBin, "ffprobe")
+	if err := os.WriteFile(termuxFfprobe, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	ytOverride := filepath.Join(tmp, "libytdlp.so")
+	ffOverride := filepath.Join(tmp, "libffmpeg.so")
+	probeOverride := filepath.Join(tmp, "libffprobe.so")
+	for _, p := range []string{ytOverride, ffOverride, probeOverride} {
+		if err := os.WriteFile(p, []byte("elf"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Setenv("PREFIX", prefix)
+	t.Setenv("FETCHIT_YTDLP", ytOverride)
+	t.Setenv("FETCHIT_FFMPEG", ffOverride)
+	t.Setenv("FETCHIT_FFPROBE", "")
+
+	if got := modules.ResolveToolBinary(binDir, "yt-dlp"); got != ytOverride {
+		t.Fatalf("FETCHIT_YTDLP override got %q, want %q", got, ytOverride)
+	}
+	if got := modules.ResolveToolBinary(binDir, "ffmpeg"); got != ffOverride {
+		t.Fatalf("FETCHIT_FFMPEG override got %q, want %q", got, ffOverride)
+	}
+	// With FETCHIT_FFPROBE unset, Termux $PREFIX/bin fallback remains intact.
+	if got := modules.ResolveToolBinary(binDir, "ffprobe"); got != termuxFfprobe {
+		t.Fatalf("unset FETCHIT_FFPROBE got %q, want Termux %q", got, termuxFfprobe)
+	}
+	// ResolveFFmpegLocation preserves explicit libffmpeg.so filename for yt-dlp discovery of sibling libffprobe.so.
+	if got := modules.ResolveFFmpegLocation(binDir); got != ffOverride {
+		t.Fatalf("ResolveFFmpegLocation with libffmpeg.so got %q, want %q", got, ffOverride)
+	}
+
+	t.Setenv("FETCHIT_FFPROBE", probeOverride)
+	if got := modules.ResolveToolBinary(binDir, "ffprobe"); got != probeOverride {
+		t.Fatalf("FETCHIT_FFPROBE override got %q, want %q", got, probeOverride)
+	}
+	if err := modules.MissingAndroidDependencies(binDir, "yt-dlp", "ffmpeg", false, prefix, nil, nil); err != nil {
+		t.Fatalf("MissingAndroidDependencies failed with valid overrides: %v", err)
+	}
+
+	t.Setenv("FETCHIT_YTDLP", filepath.Join(tmp, "missing-libytdlp.so"))
+	if err := modules.MissingAndroidDependencies(binDir, "yt-dlp", "ffmpeg", false, prefix, nil, nil); err == nil {
+		t.Fatal("expected MissingAndroidDependencies to reject nonexistent FETCHIT_YTDLP override")
+	}
+}
+
 func TestSafeCleanRootAndPathFallbacks(t *testing.T) {
 	prefix := "/data/data/com.termux/files/usr"
 	for _, unsafe := range []string{"/", "/data", "/system", prefix, "/data/data/com.termux/files"} {

@@ -74,6 +74,25 @@ func IsAndroid() bool {
 	return IsAndroidEnv(os.Getenv, pathExists)
 }
 
+// ToolEnvOverride returns the explicit env-var override path for yt-dlp, ffmpeg, or ffprobe, if set.
+func ToolEnvOverride(name string, getenv func(string) string) string {
+	if getenv == nil {
+		return ""
+	}
+	var envKey string
+	switch strings.ToLower(strings.TrimSuffix(filepath.Base(name), ".exe")) {
+	case "yt-dlp":
+		envKey = "FETCHIT_YTDLP"
+	case "ffmpeg":
+		envKey = "FETCHIT_FFMPEG"
+	case "ffprobe":
+		envKey = "FETCHIT_FFPROBE"
+	default:
+		return ""
+	}
+	return strings.TrimSpace(getenv(envKey))
+}
+
 // ResolveToolPath locates a CLI dependency in binDir, $PREFIX/bin (Termux), or PATH.
 func ResolveToolPath(binDir, name, prefix string, stat func(string) bool, lookPath func(string) (string, error)) string {
 	if stat == nil {
@@ -102,15 +121,26 @@ func ResolveToolPath(binDir, name, prefix string, stat func(string) bool, lookPa
 	return name
 }
 
-// ResolveToolBinary locates a CLI dependency (yt-dlp, ffmpeg, ffprobe) on the active host.
-func ResolveToolBinary(binDir, name string) string {
-	return ResolveToolPath(binDir, name, os.Getenv("PREFIX"), fileExists, exec.LookPath)
+// ResolveToolPathWithEnv checks FETCHIT_* overrides before ResolveToolPath.
+func ResolveToolPathWithEnv(binDir, name, prefix string, getenv func(string) string, stat func(string) bool, lookPath func(string) (string, error)) string {
+	if override := ToolEnvOverride(name, getenv); override != "" {
+		return override
+	}
+	return ResolveToolPath(binDir, name, prefix, stat, lookPath)
 }
 
-// ResolveFFmpegLocation returns the directory containing ffmpeg for yt-dlp --ffmpeg-location.
+// ResolveToolBinary locates a CLI dependency (yt-dlp, ffmpeg, ffprobe) on the active host.
+func ResolveToolBinary(binDir, name string) string {
+	return ResolveToolPathWithEnv(binDir, name, os.Getenv("PREFIX"), os.Getenv, fileExists, exec.LookPath)
+}
+
+// ResolveFFmpegLocation returns the directory or explicit executable path for yt-dlp --ffmpeg-location.
 func ResolveFFmpegLocation(binDir string) string {
 	ff := ResolveToolBinary(binDir, FFmpegBinaryName())
 	if fileExists(ff) {
+		if filepath.Base(ff) != FFmpegBinaryName() {
+			return ff
+		}
 		return filepath.Dir(ff)
 	}
 	return binDir
@@ -122,10 +152,10 @@ func MissingAndroidDependencies(binDir, ytName, ffName string, isTermux bool, pr
 		stat = fileExists
 	}
 	var missing []string
-	if !stat(ResolveToolPath(binDir, ytName, prefix, stat, lookPath)) {
+	if !stat(ResolveToolPathWithEnv(binDir, ytName, prefix, os.Getenv, stat, lookPath)) {
 		missing = append(missing, "yt-dlp")
 	}
-	if !stat(ResolveToolPath(binDir, ffName, prefix, stat, lookPath)) {
+	if !stat(ResolveToolPathWithEnv(binDir, ffName, prefix, os.Getenv, stat, lookPath)) {
 		missing = append(missing, "ffmpeg")
 	}
 	if len(missing) == 0 {

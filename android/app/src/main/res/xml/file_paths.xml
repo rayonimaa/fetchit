@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-path
+        name="public_downloads"
+        path="Download/FetchIt/" />
+    <external-files-path
+        name="app_downloads"
+        path="Download/" />
+    <files-path
+        name="internal_files"
+        path="." />
+</paths>

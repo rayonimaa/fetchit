@@ -1,32 +1,50 @@
-# fetchit Android Kit
+# FetchIt Android
 
-Static ELF binaries (`CGO_ENABLED=0`) and Termux `.deb` packages for Android devices.
+Android builds of FetchIt in two flavors: a standalone **Material GUI APK** (Android 5.0+, bundled runtime) and **Termux `.deb` / static CLI binaries** (`CGO_ENABLED=0`).
 
-## Android Version Compatibility
+## Compatibility & Spec Requirements
 
-- **Minimum supported Android**: **Android 5.0+ (API 21, Linux kernel 3.4+/3.10+)** for standalone static binaries; **Android 7.0+ (API 24)** for Termux.
-- **Why Android 2.x is unsupported**: `go.mod` targets Go `1.26.0`, and Go `1.24+` requires Linux kernel `3.2+`. Android 2.x (API 5–10) ran kernels `2.6.29–2.6.35` and lacks kernel `3.2+` syscalls, PIE requirements, TLS 1.2+, and 64-bit ABIs. If **Android 12 (API 31)** was intended, all binaries and Android CA/DNS/storage fallbacks support Android 12–15+.
+- **APK (GUI, recommended)**:
+  - **OS**: Android **5.0+ (API 21)** through Android **15+ (API 35)** (`minSdk 21`, `targetSdk 35`)
+  - **CPU / ABIs**: `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86` (or `universal`)
+  - **Free Storage**: ~55 MB for app install (~48 MiB installed on `armeabi-v7a`; 18–19 MiB per-ABI APK, 49 MiB universal) + space for downloaded media
+  - **Permissions**: `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC`, `WAKE_LOCK`, `POST_NOTIFICATIONS` (API 33+), `WRITE_EXTERNAL_STORAGE` / `READ_EXTERNAL_STORAGE` (`maxSdkVersion=28`, API 21–28 only; API 29+ saves via `MediaStore` to `Downloads/FetchIt`)
+- **Termux CLI**: Android **7.0+ (API 24)** (`aarch64`, `arm`, `x86_64`, `i686`) + `yt-dlp` and `ffmpeg` packages
+- **Why Android < 5.0 (API < 21) is unsupported**: Go `1.26` binaries require Linux kernel `3.2+`, and Android's bundled `FFmpeg` (`7.1.1`) + `Python 3.11.6` + `cacert.pem` TLS 1.2+ stack requires API 21+.
 
 ## Artifacts
 
-| ABI | Binary | Termux `.deb` (`dpkg --print-architecture`) |
-| --- | --- | --- |
-| `arm64-v8a` | `fetchit-android-arm64-v8a` | `fetchit-termux-aarch64.deb` (`aarch64`) |
-| `armeabi-v7a` (`GOARM=7`) | `fetchit-android-armeabi-v7a` | `fetchit-termux-arm.deb` (`arm`) |
-| `x86_64` | `fetchit-android-x86_64` | `fetchit-termux-x86_64.deb` (`x86_64`) |
-| `x86` | `fetchit-android-x86` | `fetchit-termux-i686.deb` (`i686`) |
+| Target | File | Notes |
+| :--- | :--- | :--- |
+| Universal APK | `dist/android/apk/fetchit-<ver>-universal.apk` | All 4 ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) |
+| Per-ABI APKs | `dist/android/apk/fetchit-<ver>-<abi>.apk` | Smaller device-specific installs (`arm64-v8a` for modern phones) |
+| Static CLI Binaries | `dist/android/fetchit-android-<abi>` | `GOOS=linux`, `CGO_ENABLED=0` (`armeabi-v7a` built with `GOARM=7`) |
+| Termux Packages | `dist/android/fetchit-termux-<arch>.deb` | `aarch64`, `arm`, `x86_64`, `i686` |
 
-Because `CGO_ENABLED=0 GOOS=android` only links `arm64` without an Android NDK (`arm`, `amd64`, and `386` require cgo under `GOOS=android`), all 4 ABIs are built with `CGO_ENABLED=0 GOOS=linux` plus runtime Android/Termux fallbacks for DNS (`$PREFIX/etc/resolv.conf`, `getprop net.dns*`, `1.1.1.1`/`8.8.8.8`), root CAs (`/apex/com.android.conscrypt/cacerts`, `/system/etc/security/cacerts`, `/data/misc/keychain/certs-added`, `$PREFIX/etc/tls/cert.pem`), `TMPDIR`, and `$PREFIX/bin` / `PATH` tool lookup.
+## Option 1: Installable Android APK (Recommended)
 
-## Option 1: Install in Termux (Recommended)
+Self-contained app (`io.fetchit.android`) bundling FetchIt's static Go engine, API-21 minimal shared `FFmpeg`/`FFprobe` (`7.1.1` with `libmp3lame 3.100` + `libopus 1.5.2`), pruned Chaquopy `Python 3.11.6`, `yt-dlp` zipapp (`2026.11.23`), and Mozilla `cacert.pem` (`Option b` packaging; see root `README.md` for why this replaces `youtubedl-android` and for LGPLv2.1+/BSD/Unlicense/PSF/MPL-2.0 licenses).
 
-1. Install Android-native `yt-dlp` and `ffmpeg` (upstream Linux glibc binaries cannot execute on Android):
+1. Install `fetchit-<ver>-universal.apk` (or the APK matching `adb shell getprop ro.product.cpu.abi`).
+2. Paste/edit URLs in the app or use **Share → FetchIt** (`ACTION_SEND`).
+3. Pick **Video** or **Audio**, format & quality, and tap **Download** (saved to `Downloads/FetchIt`).
+
+Build APKs from source (`Go 1.26+`, `JDK 17`, Android SDK `compileSdk 35` / `build-tools 35.0.0` / NDK, `bash`, `cmake`, `make`, `tar`, `xz`):
+
+```sh
+./build-apk.sh      # Linux / macOS / Git Bash
+build-apk.bat       # Windows cmd
+```
+
+## Option 2: Install in Termux
+
+1. Install Android-native `yt-dlp` and `ffmpeg` (upstream Linux glibc binaries cannot run on Android):
    ```sh
    pkg update && pkg install yt-dlp ffmpeg
    # Or, if yt-dlp is unavailable via pkg:
    pkg install python ffmpeg && pip install yt-dlp
    ```
-2. Install the `.deb` matching your device architecture (`installs /data/data/com.termux/files/usr/bin/fetchit`):
+2. Install the `.deb` matching your device architecture (`/data/data/com.termux/files/usr/bin/fetchit`):
    ```sh
    pkg install ./fetchit-termux-$(dpkg --print-architecture).deb
    ```
@@ -36,9 +54,7 @@ Because `CGO_ENABLED=0 GOOS=android` only links `arm64` without an Android NDK (
    fetchit -o ~/storage/downloads <url>
    ```
 
-## Option 2: Run Standalone via `adb push`
-
-Pick the binary matching `adb shell getprop ro.product.cpu.abi`:
+## Option 3: Run Standalone via `adb push`
 
 ```sh
 adb push fetchit-android-arm64-v8a /data/local/tmp/fetchit
@@ -46,8 +62,4 @@ adb shell chmod 755 /data/local/tmp/fetchit
 adb shell /data/local/tmp/fetchit --help
 ```
 
-Standalone shells without Termux still require Android-compatible `yt-dlp` and `ffmpeg` binaries on `PATH` or in `$FETCHIT_HOME/bin` (with `TERMUX_VERSION` or Termux `$PREFIX` unavailable, `fetchit` refuses to download incompatible Linux glibc binaries and exits with installation instructions).
-
-## Note on APK Packaging
-
-No `.apk` is included: no Android SDK/NDK is present in this environment, and `fetchit` is an interactive CLI orchestrating external `yt-dlp` + `ffmpeg` binaries rather than an Android Activity/JNI app. Termux `.deb` packages and static CLI binaries are the native distribution format.
+Without Termux or the APK's bundled `FETCHIT_YTDLP`/`FETCHIT_FFMPEG`/`FETCHIT_FFPROBE` overrides, `fetchit` requires Android-compatible `yt-dlp` and `ffmpeg` on `PATH` or in `$FETCHIT_HOME/bin` and refuses incompatible Linux glibc downloads.

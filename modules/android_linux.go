@@ -26,9 +26,20 @@ func InitAndroidRuntime() {
 		if tmp := AndroidTempDirFallback(os.Getenv, ensureWritableDir); tmp != "" {
 			_ = os.Setenv("TMPDIR", tmp)
 		}
+		if os.Getenv("LD_LIBRARY_PATH") == "" {
+			if exe, err := os.Executable(); err == nil {
+				exeDir := filepath.Dir(exe)
+				if fileExists(filepath.Join(exeDir, "libavutil.so")) || fileExists(filepath.Join(exeDir, "libpython3.11.so")) {
+					_ = os.Setenv("LD_LIBRARY_PATH", exeDir)
+				}
+			}
+		}
 
 		prefix := os.Getenv("PREFIX")
 		var certFiles []string
+		if sslFile := strings.TrimSpace(os.Getenv("SSL_CERT_FILE")); sslFile != "" {
+			certFiles = append(certFiles, sslFile)
+		}
 		if prefix != "" {
 			certFiles = append(certFiles,
 				filepath.Join(prefix, "etc", "tls", "cert.pem"),
@@ -53,7 +64,13 @@ func InitAndroidRuntime() {
 		if prefix != "" {
 			resolvPaths = append(resolvPaths, filepath.Join(prefix, "etc", "resolv.conf"))
 		}
-		servers := DiscoverAndroidDNS(resolvPaths, readAndroidDNSProps, defaultAndroidDNSFallbacks)
+		var servers []string
+		if rawDNS := strings.TrimSpace(os.Getenv("FETCHIT_DNS")); rawDNS != "" {
+			servers = ParseGetpropDNS(strings.Split(rawDNS, ",")...)
+		}
+		if len(servers) == 0 {
+			servers = DiscoverAndroidDNS(resolvPaths, readAndroidDNSProps, defaultAndroidDNSFallbacks)
+		}
 		if len(servers) == 0 {
 			return
 		}
