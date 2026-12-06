@@ -821,24 +821,28 @@ var moveFile = MoveFile
 // ---------------------------------------------------------------------------
 
 type Config struct {
-	Format            string
-	Quality           string
-	OutputDir         string
-	Verbose           bool
-	Debug             bool
-	Bootstrap         bool
-	Clean             bool
-	AssumeYes         bool
-	DryRun            bool
-	URLs              []string
-	NamingOpts        RenameOptions
-	ExplicitNumbering bool
-	Country           string
-	CFClearance       string
-	UserAgent         string
-	Connections       int
-	MinSplitSize      int64
-	NoMultithread     bool
+	Format             string
+	Quality            string
+	OutputDir          string
+	Verbose            bool
+	Debug              bool
+	Bootstrap          bool
+	Clean              bool
+	AssumeYes          bool
+	DryRun             bool
+	URLs               []string
+	NamingOpts         RenameOptions
+	ExplicitNumbering  bool
+	Country            string
+	CFClearance        string
+	UserAgent          string
+	Connections        int
+	MinSplitSize       int64
+	NoMultithread      bool
+	NoTags             bool
+	NoCover            bool
+	VerifyMetadata     bool
+	FingerprintBackend string
 }
 
 func GetBinDir() (string, error) {

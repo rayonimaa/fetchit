@@ -55,18 +55,32 @@ func parseQobuzURL(rawURL string) (*qobuzURLInfo, error) {
 // Lucida Engine (Proxy)
 // ---------------------------------------------------------------------------
 
-// downloadQobuzCoverArt retrieves the highest resolution cover art available from Qobuz CDN.
-func downloadQobuzCoverArt(client *http.Client, cfg *Config, rawCoverURL, destCoverPath string) error {
-	if rawCoverURL == "" {
-		return nil
+// upgradeQobuzCoverURL rewrites sized Qobuz cover URLs (e.g. _600.jpg) to _org.jpg.
+func upgradeQobuzCoverURL(rawCoverURL string) string {
+	coverURL := strings.TrimSpace(rawCoverURL)
+	if coverURL == "" {
+		return ""
 	}
-	coverURL := rawCoverURL
-	if strings.HasSuffix(coverURL, ".jpg") {
+	if strings.HasSuffix(strings.ToLower(coverURL), ".jpg") {
 		if lastUnderscore := strings.LastIndex(coverURL, "_"); lastUnderscore != -1 {
-			coverURL = coverURL[:lastUnderscore+1] + "org.jpg"
+			return coverURL[:lastUnderscore+1] + "org.jpg"
 		}
 	}
-	return downloadMediaCoverArt(client, cfg, coverURL, destCoverPath)
+	return coverURL
+}
+
+func fetchQobuzCoverCached(cache *CoverCache, binDir, rawCoverURL string, client *http.Client) []byte {
+	u := strings.TrimSpace(rawCoverURL)
+	if u == "" {
+		return nil
+	}
+	orgURL := upgradeQobuzCoverURL(u)
+	if orgURL != "" && orgURL != u {
+		if data := cache.GetOrFetch(binDir, orgURL, client, nil); len(data) > 0 {
+			return data
+		}
+	}
+	return cache.GetOrFetch(binDir, u, client, nil)
 }
 
 func tryLucidaQobuzDownload(cfg *Config, binDir string, client *http.Client, qobuzURL string) ([]string, error) {
@@ -119,7 +133,10 @@ func tryLucidaQobuzDownload(cfg *Config, binDir string, client *http.Client, qob
 			CSRF:         pageData.Token,
 			CoverArtwork: info.CoverArtwork,
 			ReleaseDate:  info.ReleaseDate,
-			TrackNumber:  1,
+			TrackNumber:  info.TrackNumber,
+			DiscNumber:   info.DiscNumber,
+			Genre:        info.Genre,
+			Album:        info.Album,
 		}
 		if info.Album != nil {
 			if albumTitle == "" {
@@ -153,13 +170,8 @@ func tryLucidaQobuzDownload(cfg *Config, binDir string, client *http.Client, qob
 	_ = os.MkdirAll(outDir, 0755)
 
 	var savedAudioFiles []string
-	coverFilePath := filepath.Join(outDir, "cover.jpg")
-	coverDownloaded := false
-	if coverURL != "" {
-		if err := downloadQobuzCoverArt(client, cfg, coverURL, coverFilePath); err == nil {
-			coverDownloaded = true
-		}
-	}
+	coverCache := NewCoverCache()
+	coverClient := &http.Client{Timeout: coverFetchTimeout}
 
 	var failCount int
 	var spinnerIdx int32
@@ -280,9 +292,21 @@ func tryLucidaQobuzDownload(cfg *Config, binDir string, client *http.Client, qob
 			}
 		}
 
-		// Embed cover art with FFmpeg
-		if _, err := os.Stat(coverFilePath); err == nil {
-			_ = embedCoverArtFFmpeg(binDir, destPath, coverFilePath)
+		// Embed text tags and cached front cover art via FFmpeg
+		if !cfg.NoTags || !cfg.NoCover {
+			tm, trackCoverURL := extractLucidaTrackMeta(info, track, i, len(tracksToDownload))
+			if trackCoverURL == "" {
+				trackCoverURL = coverURL
+			}
+			var cover []byte
+			if !cfg.NoCover && trackCoverURL != "" {
+				cover = fetchQobuzCoverCached(coverCache, binDir, trackCoverURL, coverClient)
+			}
+			_ = EmbedBasicMetadataWithOptions(destPath, tm, cover, MetadataOptions{
+				BinDir:  binDir,
+				NoTags:  cfg.NoTags,
+				NoCover: cfg.NoCover,
+			})
 		}
 
 		cleanupIntermediateFiles(destPath)
@@ -294,12 +318,7 @@ func tryLucidaQobuzDownload(cfg *Config, binDir string, client *http.Client, qob
 		return nil, fmt.Errorf("%d/%d tracks failed via Lucida proxy", failCount, len(tracksToDownload))
 	}
 
-	var allFiles []string
-	if coverDownloaded {
-		allFiles = append(allFiles, coverFilePath)
-	}
-	allFiles = append(allFiles, savedAudioFiles...)
-	return allFiles, nil
+	return savedAudioFiles, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -322,18 +341,28 @@ type QobuzSession struct {
 }
 
 type QobuzTrackItem struct {
-	ID          int64  `json:"id"`
-	Title       string `json:"title"`
-	Duration    int    `json:"duration"`
-	TrackNumber int    `json:"track_number"`
-	Performer   struct {
+	ID                  int64  `json:"id"`
+	Title               string `json:"title"`
+	Duration            int    `json:"duration"`
+	TrackNumber         int    `json:"track_number"`
+	MediaNumber         int    `json:"media_number"`
+	ReleaseDateOriginal string `json:"release_date_original"`
+	Performer           struct {
 		Name string `json:"name"`
 	} `json:"performer"`
 	Artist struct {
 		Name string `json:"name"`
 	} `json:"artist"`
 	Album struct {
-		Title string `json:"title"`
+		Title               string `json:"title"`
+		ReleaseDateOriginal string `json:"release_date_original"`
+		TracksCount         int    `json:"tracks_count"`
+		Artist              struct {
+			Name string `json:"name"`
+		} `json:"artist"`
+		Genre struct {
+			Name string `json:"name"`
+		} `json:"genre"`
 		Image struct {
 			Large     string `json:"large"`
 			Small     string `json:"small"`
@@ -343,11 +372,16 @@ type QobuzTrackItem struct {
 }
 
 type QobuzAlbumResponse struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Artist struct {
+	ID                  string `json:"id"`
+	Title               string `json:"title"`
+	ReleaseDateOriginal string `json:"release_date_original"`
+	TracksCount         int    `json:"tracks_count"`
+	Artist              struct {
 		Name string `json:"name"`
 	} `json:"artist"`
+	Genre struct {
+		Name string `json:"name"`
+	} `json:"genre"`
 	Image struct {
 		Large     string `json:"large"`
 		Small     string `json:"small"`
@@ -618,9 +652,25 @@ func fetchQobuzAlbumOfficial(client *http.Client, session *QobuzSession, albumID
 		artistName = "Various Artists"
 	}
 
+	totalTracks := alb.TracksCount
+	if totalTracks <= 0 {
+		totalTracks = alb.Tracks.Total
+	}
 	for i := range alb.Tracks.Items {
 		if alb.Tracks.Items[i].Album.Title == "" {
 			alb.Tracks.Items[i].Album.Title = alb.Title
+		}
+		if alb.Tracks.Items[i].Album.Artist.Name == "" {
+			alb.Tracks.Items[i].Album.Artist.Name = alb.Artist.Name
+		}
+		if alb.Tracks.Items[i].Album.ReleaseDateOriginal == "" {
+			alb.Tracks.Items[i].Album.ReleaseDateOriginal = alb.ReleaseDateOriginal
+		}
+		if alb.Tracks.Items[i].Album.Genre.Name == "" {
+			alb.Tracks.Items[i].Album.Genre.Name = alb.Genre.Name
+		}
+		if alb.Tracks.Items[i].Album.TracksCount == 0 {
+			alb.Tracks.Items[i].Album.TracksCount = totalTracks
 		}
 		if alb.Tracks.Items[i].Album.Image.Large == "" {
 			alb.Tracks.Items[i].Album.Image.Large = coverURL
@@ -806,6 +856,42 @@ func streamOfficialQobuzAudio(client *http.Client, cfg *Config, streamURL, destP
 	return os.Rename(tmpFile, destPath)
 }
 
+// extractOfficialQobuzTrackMeta converts QobuzTrackItem into TrackMeta and cover URL.
+func extractOfficialQobuzTrackMeta(track QobuzTrackItem, fallbackAlbumArtist, fallbackAlbumTitle, fallbackCoverURL string, isCollection bool, idx, totalTracks int) (TrackMeta, string) {
+	artist := firstNonEmpty(track.Performer.Name, track.Artist.Name, fallbackAlbumArtist)
+	albumTitle := firstNonEmpty(track.Album.Title, fallbackAlbumTitle)
+	albumArtist := firstNonEmpty(track.Album.Artist.Name, fallbackAlbumArtist)
+	if albumArtist == "" && albumTitle != "" {
+		albumArtist = artist
+	}
+
+	trackNum := track.TrackNumber
+	if trackNum <= 0 && (isCollection || totalTracks > 1) {
+		trackNum = idx + 1
+	}
+
+	total := track.Album.TracksCount
+	if total <= 0 && isCollection && totalTracks > 0 {
+		total = totalTracks
+	}
+
+	dateStr := NormalizeDateTag(firstNonEmpty(track.ReleaseDateOriginal, track.Album.ReleaseDateOriginal))
+	genre := strings.TrimSpace(track.Album.Genre.Name)
+	cov := firstNonEmpty(track.Album.Image.Large, track.Album.Image.Small, track.Album.Image.Thumbnail, fallbackCoverURL)
+
+	return TrackMeta{
+		Title:       strings.TrimSpace(track.Title),
+		Artist:      artist,
+		Album:       albumTitle,
+		AlbumArtist: albumArtist,
+		TrackNumber: trackNum,
+		TotalTracks: total,
+		DiscNumber:  track.MediaNumber,
+		Date:        dateStr,
+		Genre:       genre,
+	}, cov
+}
+
 // runOfficialQobuzDownload handles Qobuz URL downloads via the official Qobuz API.
 func runOfficialQobuzDownload(cfg *Config, binDir, rawURL string) ([]string, error) {
 	parsed, err := parseQobuzURL(rawURL)
@@ -883,12 +969,8 @@ func runOfficialQobuzDownload(cfg *Config, binDir, rawURL string) ([]string, err
 	_ = os.MkdirAll(outDir, 0755)
 
 	var savedFiles []string
-	coverFilePath := filepath.Join(outDir, "cover.jpg")
-	if coverURL != "" {
-		if err := downloadQobuzCoverArt(client, cfg, coverURL, coverFilePath); err == nil {
-			savedFiles = append(savedFiles, coverFilePath)
-		}
-	}
+	coverCache := NewCoverCache()
+	coverClient := &http.Client{Timeout: coverFetchTimeout}
 
 	var failCount int
 	var spinnerIdx int32
@@ -982,8 +1064,25 @@ func runOfficialQobuzDownload(cfg *Config, binDir, rawURL string) ([]string, err
 			}
 		}
 
-		if _, err := os.Stat(coverFilePath); err == nil {
-			_ = embedCoverArtFFmpeg(binDir, destPath, coverFilePath)
+		if !cfg.NoTags || !cfg.NoCover {
+			fallbackAlbTitle := ""
+			if parsed.Type != "playlist" {
+				fallbackAlbTitle = albumOrPlaylistTitle
+			}
+			fallbackAlbArtist := ""
+			if parsed.Type != "playlist" {
+				fallbackAlbArtist = primaryArtist
+			}
+			tm, covURL := extractOfficialQobuzTrackMeta(track, fallbackAlbArtist, fallbackAlbTitle, coverURL, isMultiTrack || parsed.Type == "album", i, len(tracksToDownload))
+			var cover []byte
+			if !cfg.NoCover && covURL != "" {
+				cover = fetchQobuzCoverCached(coverCache, binDir, covURL, coverClient)
+			}
+			_ = EmbedBasicMetadataWithOptions(destPath, tm, cover, MetadataOptions{
+				BinDir:  binDir,
+				NoTags:  cfg.NoTags,
+				NoCover: cfg.NoCover,
+			})
 		}
 
 		cleanupIntermediateFiles(destPath)
@@ -1032,10 +1131,11 @@ func runQobuzDownload(cfg *Config, binDir, rawURL string) ([]string, error) {
 type QobuzURLInfo = qobuzURLInfo
 
 var (
-	IsQobuzURL             = isQobuzURL
-	RunQobuzDownload       = runQobuzDownload
-	ParseQobuzURL          = parseQobuzURL
-	ComputeQobuzRequestSig = computeQobuzRequestSig
-	GetActiveQobuzSession  = getActiveQobuzSession
+	IsQobuzURL                    = isQobuzURL
+	RunQobuzDownload              = runQobuzDownload
+	ParseQobuzURL                 = parseQobuzURL
+	ComputeQobuzRequestSig        = computeQobuzRequestSig
+	GetActiveQobuzSession         = getActiveQobuzSession
+	ExtractOfficialQobuzTrackMeta = extractOfficialQobuzTrackMeta
+	UpgradeQobuzCoverURL          = upgradeQobuzCoverURL
 )
-

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -201,9 +202,10 @@ func cleanupIntermediateFiles(finalPath string) {
 
 	// 2. Clean up intermediate formats sharing the same stem (e.g. "Song.webm", "Song.part")
 	intermediateExts := []string{
-		".part", ".ytdl",
+		".part", ".ytdl", ".info.json",
 		".webm", ".mp4", ".m4a", ".opus", ".ogg",
 		".temp.mp4", ".temp.webm", ".temp.m4a",
+		".meta.tmp" + ext, ".meta.bak" + ext,
 		".jpg", ".webp", ".png",
 	}
 
@@ -214,6 +216,24 @@ func cleanupIntermediateFiles(finalPath string) {
 		candidate := filepath.Join(dir, stem+ie)
 		if fi, err := os.Stat(candidate); err == nil && !fi.IsDir() {
 			_ = os.Remove(candidate)
+		}
+	}
+
+	// 3. Clean up any leftover metadata temp/backup files for this stem regardless of extension
+	if entries, err := os.ReadDir(dir); err == nil {
+		tmpPrefix := stem + ".meta.tmp"
+		bakPrefix := stem + ".meta.bak"
+		for _, ent := range entries {
+			if ent.IsDir() {
+				continue
+			}
+			name := ent.Name()
+			if strings.HasPrefix(name, tmpPrefix) || strings.HasPrefix(name, bakPrefix) {
+				candidate := filepath.Join(dir, name)
+				if candidate != finalPath {
+					_ = os.Remove(candidate)
+				}
+			}
 		}
 	}
 }
@@ -235,6 +255,9 @@ func runDownload(cfg *Config, binDir, url string) ([]string, error) {
 	// Respect user's NamingOpts for the output template
 	namingOpts := cfg.NamingOpts
 	namingOpts.IsPlaylist = isPL
+	if !isPL && !cfg.ExplicitNumbering {
+		namingOpts.IncludeNumbering = false
+	}
 	outputTemplate := buildYtdlpOutputTemplate(namingOpts, isPL, cfg.OutputDir)
 
 	args := []string{
@@ -281,10 +304,9 @@ func runDownload(cfg *Config, binDir, url string) ([]string, error) {
 		args = append(args, "-f", formatStr, "--merge-output-format", formatLower)
 	}
 
-	// Metadata
-	args = append(args, "--embed-metadata")
-	if formatLower != "wav" && !isOriginalVideo && !isOriginalAudio {
-		args = append(args, "--embed-thumbnail")
+	// Metadata via FetchIt's shared FFmpeg tagger after download (using --write-info-json)
+	if !cfg.NoTags || !cfg.NoCover {
+		args = append(args, "--write-info-json", "--no-write-playlist-metafiles")
 	}
 
 	// Progress template or non-tty
@@ -431,10 +453,58 @@ func runDownload(cfg *Config, binDir, url string) ([]string, error) {
 				if _, err := os.Stat(l); err == nil {
 					savedFiles = append(savedFiles, l)
 					seen[l] = true
-					cleanupIntermediateFiles(l)
 				}
 			}
 		}
+	}
+
+	if len(savedFiles) > 0 {
+		isVideoBase := isOriginalVideo || (!isAudioFormat(formatLower) && !isOriginalAudio)
+		coverCache := NewCoverCache()
+		coverHTTPClient := &http.Client{Timeout: coverFetchTimeout}
+		for _, f := range savedFiles {
+			isVideoTrack := isVideoBase || IsVideoContainer(filepath.Ext(f))
+			if !cfg.NoTags || (!cfg.NoCover && !isVideoTrack) {
+				tm, thumbURL := readYouTubeInfoSidecar(f, isPL, len(savedFiles))
+				var cover []byte
+				if !isVideoTrack && !cfg.NoCover && thumbURL != "" {
+					cover = coverCache.GetOrFetch(binDir, thumbURL, coverHTTPClient, nil)
+				}
+				_ = EmbedBasicMetadataWithOptions(f, tm, cover, MetadataOptions{
+					BinDir:  binDir,
+					IsVideo: isVideoTrack,
+					NoTags:  cfg.NoTags,
+					NoCover: cfg.NoCover || isVideoTrack,
+				})
+			}
+			cleanupIntermediateFiles(f)
+		}
+	}
+
+	if isVerificationEnabled(cfg) && len(savedFiles) > 0 {
+		items := make([]VerifyItem, 0, len(savedFiles))
+		for idx, f := range savedFiles {
+			_, meta, pErr := ProbeMediaInfo(binDir, f)
+			if pErr != nil || meta.Title == "" {
+				inferred := inferMetaFromFilename(f)
+				if meta.Title == "" {
+					meta.Title = inferred.Title
+				}
+				if meta.Artist == "" {
+					meta.Artist = inferred.Artist
+				}
+			}
+			meta.Extension = filepath.Ext(f)
+			if isPL && meta.TrackNumber == 0 {
+				meta.TrackNumber = idx + 1
+			}
+			items = append(items, VerifyItem{
+				Path:       f,
+				Expected:   meta,
+				RenameOpts: namingOpts,
+			})
+		}
+		savedFiles = VerifyAndCorrectBatch(cfg, binDir, items)
 	}
 
 	if waitErr != nil {
@@ -520,33 +590,8 @@ func runDownloadMultiResolved(cfg *Config, binDir, url string, onResolved func(*
 		return runDownload(cfg, binDir, url)
 	}
 
-	// yt-dlp emits one JSON object per playlist entry — process all lines.
-	type ytFormat struct {
-		URL            string            `json:"url"`
-		Ext            string            `json:"ext"`
-		Protocol       string            `json:"protocol"`
-		Vcodec         string            `json:"vcodec"`
-		Acodec         string            `json:"acodec"`
-		Filesize       int64             `json:"filesize"`
-		FilesizeApprox int64             `json:"filesize_approx"`
-		HTTPHeaders    map[string]string `json:"http_headers"`
-	}
-	type ytInfo struct {
-		URL              string            `json:"url"`
-		Ext              string            `json:"ext"`
-		Protocol         string            `json:"protocol"`
-		Title            string            `json:"title"`
-		DurationString   string            `json:"duration_string"`
-		Uploader         string            `json:"uploader"`
-		Channel          string            `json:"channel"`
-		Album            string            `json:"album"`
-		PlaylistIndex    int               `json:"playlist_index"`
-		PlaylistTitle    string            `json:"playlist_title"`
-		Filesize         int64             `json:"filesize"`
-		FilesizeApprox   int64             `json:"filesize_approx"`
-		HTTPHeaders      map[string]string `json:"http_headers"`
-		RequestedFormats []ytFormat        `json:"requested_formats"`
-	}
+	type ytFormat = YTDlpFormat
+	type ytInfo = YTDlpInfo
 
 	var infos []ytInfo
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -630,6 +675,11 @@ func runDownloadMultiResolved(cfg *Config, binDir, url string, onResolved func(*
 	}
 
 	var allSaved []string
+	var pendingVerify []VerifyItem
+	verifyEnabled := isVerificationEnabled(cfg)
+	isVideoBase := isOriginalVideo || (!isAudioFormat(formatLower) && !isOriginalAudio)
+	coverCache := NewCoverCache()
+	coverHTTPClient := &http.Client{Timeout: coverFetchTimeout}
 	var dlErr error
 
 	for idx, info := range infos {
@@ -823,9 +873,34 @@ func runDownloadMultiResolved(cfg *Config, binDir, url string, onResolved func(*
 				}
 			}
 
+			isVideoTrack := isVideoBase || IsVideoContainer(filepath.Ext(muxOut))
+			if !cfg.NoTags || (!cfg.NoCover && !isVideoTrack) {
+				lastStatus = "embedding metadata…"
+				tm, thumbURL := extractYouTubeTrackMeta(info, isPL, len(infos))
+				var cover []byte
+				if !isVideoTrack && !cfg.NoCover && thumbURL != "" {
+					cover = coverCache.GetOrFetch(binDir, thumbURL, coverHTTPClient, nil)
+				}
+				_ = EmbedBasicMetadataWithOptions(muxOut, tm, cover, MetadataOptions{
+					BinDir:  binDir,
+					IsVideo: isVideoTrack,
+					NoTags:  cfg.NoTags,
+					NoCover: cfg.NoCover || isVideoTrack,
+				})
+			}
+
 			lastPct = 100
 			cleanupIntermediateFiles(muxOut)
 			allSaved = append(allSaved, muxOut)
+			if verifyEnabled {
+				expectedMeta := meta
+				expectedMeta.Extension = filepath.Ext(muxOut)
+				pendingVerify = append(pendingVerify, VerifyItem{
+					Path:       muxOut,
+					Expected:   expectedMeta,
+					RenameOpts: opts,
+				})
+			}
 			if cfg.Verbose {
 				logOK(fmt.Sprintf("saved: %s", filepath.Base(muxOut)))
 			}
@@ -906,9 +981,34 @@ func runDownloadMultiResolved(cfg *Config, binDir, url string, onResolved func(*
 				}
 			}
 
+			isVideoTrack := isVideoBase || IsVideoContainer(filepath.Ext(outFilename))
+			if !cfg.NoTags || (!cfg.NoCover && !isVideoTrack) {
+				lastStatus = "embedding metadata…"
+				tm, thumbURL := extractYouTubeTrackMeta(info, isPL, len(infos))
+				var cover []byte
+				if !isVideoTrack && !cfg.NoCover && thumbURL != "" {
+					cover = coverCache.GetOrFetch(binDir, thumbURL, coverHTTPClient, nil)
+				}
+				_ = EmbedBasicMetadataWithOptions(outFilename, tm, cover, MetadataOptions{
+					BinDir:  binDir,
+					IsVideo: isVideoTrack,
+					NoTags:  cfg.NoTags,
+					NoCover: cfg.NoCover || isVideoTrack,
+				})
+			}
+
 			lastPct = 100
 			cleanupIntermediateFiles(outFilename)
 			allSaved = append(allSaved, outFilename)
+			if verifyEnabled {
+				expectedMeta := meta
+				expectedMeta.Extension = filepath.Ext(outFilename)
+				pendingVerify = append(pendingVerify, VerifyItem{
+					Path:       outFilename,
+					Expected:   expectedMeta,
+					RenameOpts: opts,
+				})
+			}
 			if cfg.Verbose {
 				logOK(fmt.Sprintf("saved: %s", filepath.Base(outFilename)))
 			}
@@ -918,6 +1018,19 @@ func runDownloadMultiResolved(cfg *Config, binDir, url string, onResolved func(*
 	close(stopTicker)
 	tickerWG.Wait()
 	clearLine()
+
+	if verifyEnabled && len(pendingVerify) > 0 {
+		verifiedPaths := VerifyAndCorrectBatch(cfg, binDir, pendingVerify)
+		pathMap := make(map[string]string, len(pendingVerify))
+		for i, item := range pendingVerify {
+			pathMap[item.Path] = verifiedPaths[i]
+		}
+		for i, p := range allSaved {
+			if updated, ok := pathMap[p]; ok {
+				allSaved[i] = updated
+			}
+		}
+	}
 
 	if dlErr != nil {
 		if len(allSaved) > 0 {
@@ -936,6 +1049,162 @@ func minInt(a, b int) int {
 	return b
 }
 
+// YTDlpFormat captures format metadata emitted by yt-dlp JSON.
+type YTDlpFormat struct {
+	URL            string            `json:"url"`
+	Ext            string            `json:"ext"`
+	Protocol       string            `json:"protocol"`
+	Vcodec         string            `json:"vcodec"`
+	Acodec         string            `json:"acodec"`
+	Filesize       int64             `json:"filesize"`
+	FilesizeApprox int64             `json:"filesize_approx"`
+	HTTPHeaders    map[string]string `json:"http_headers"`
+}
+
+type YTDlpThumbnail struct {
+	URL        string  `json:"url"`
+	Width      int     `json:"width"`
+	Height     int     `json:"height"`
+	Preference float64 `json:"preference"`
+}
+
+// YTDlpInfo captures single-item or playlist entry metadata emitted by yt-dlp JSON.
+type YTDlpInfo struct {
+	URL              string            `json:"url"`
+	Ext              string            `json:"ext"`
+	Protocol         string            `json:"protocol"`
+	Title            string            `json:"title"`
+	Track            string            `json:"track"`
+	Artist           string            `json:"artist"`
+	Artists          []string          `json:"artists"`
+	AlbumArtist      string            `json:"album_artist"`
+	AlbumArtists     []string          `json:"album_artists"`
+	DurationString   string            `json:"duration_string"`
+	Uploader         string            `json:"uploader"`
+	Channel          string            `json:"channel"`
+	Album            string            `json:"album"`
+	TrackNumber      int               `json:"track_number"`
+	DiscNumber       int               `json:"disc_number"`
+	ReleaseDate      string            `json:"release_date"`
+	ReleaseYear      int               `json:"release_year"`
+	UploadDate       string            `json:"upload_date"`
+	Genre            string            `json:"genre"`
+	Categories       []string          `json:"categories"`
+	Thumbnail        string            `json:"thumbnail"`
+	Thumbnails       []YTDlpThumbnail  `json:"thumbnails"`
+	PlaylistIndex    int               `json:"playlist_index"`
+	PlaylistCount    int               `json:"playlist_count"`
+	NEntries         int               `json:"n_entries"`
+	PlaylistTitle    string            `json:"playlist_title"`
+	Filesize         int64             `json:"filesize"`
+	FilesizeApprox   int64             `json:"filesize_approx"`
+	HTTPHeaders      map[string]string `json:"http_headers"`
+	RequestedFormats []YTDlpFormat     `json:"requested_formats"`
+}
+
+func joinNonEmptyStrings(items []string, sep string) string {
+	var clean []string
+	for _, s := range items {
+		if t := strings.TrimSpace(s); t != "" {
+			clean = append(clean, t)
+		}
+	}
+	return strings.Join(clean, sep)
+}
+
+func pickYTDlpThumbnail(info YTDlpInfo) string {
+	if u := strings.TrimSpace(info.Thumbnail); u != "" {
+		return u
+	}
+	var bestURL string
+	bestScore := -1.0
+	for _, th := range info.Thumbnails {
+		u := strings.TrimSpace(th.URL)
+		if u == "" {
+			continue
+		}
+		score := float64(th.Width*th.Height) + th.Preference
+		if score >= bestScore {
+			bestScore = score
+			bestURL = u
+		}
+	}
+	return bestURL
+}
+
+// extractYouTubeTrackMeta converts yt-dlp JSON into TrackMeta + thumbnail URL.
+// Uses track/artist/album/release_date when present, falls back to title/uploader/upload_date,
+// and never invents an album for plain videos.
+func extractYouTubeTrackMeta(info YTDlpInfo, isPlaylist bool, totalPlaylistTracks int) (TrackMeta, string) {
+	title := firstNonEmpty(info.Track, info.Title)
+	artist := firstNonEmpty(info.Artist, joinNonEmptyStrings(info.Artists, ", "), info.Uploader, info.Channel)
+	albumArtist := firstNonEmpty(info.AlbumArtist, joinNonEmptyStrings(info.AlbumArtists, ", "))
+	album := strings.TrimSpace(info.Album)
+	if album != "" && albumArtist == "" {
+		albumArtist = artist
+	}
+
+	trackNum := info.TrackNumber
+	totalTracks := 0
+	if isPlaylist {
+		if trackNum <= 0 {
+			trackNum = info.PlaylistIndex
+		}
+		totalTracks = info.PlaylistCount
+		if totalTracks <= 0 {
+			totalTracks = info.NEntries
+		}
+		if totalTracks <= 0 {
+			totalTracks = totalPlaylistTracks
+		}
+	}
+
+	dateStr := NormalizeDateTag(info.ReleaseDate)
+	if dateStr == "" && info.ReleaseYear > 0 {
+		dateStr = strconv.Itoa(info.ReleaseYear)
+	}
+	if dateStr == "" {
+		dateStr = NormalizeDateTag(info.UploadDate)
+	}
+
+	genre := strings.TrimSpace(info.Genre)
+	if genre == "" && len(info.Categories) > 0 {
+		genre = strings.TrimSpace(info.Categories[0])
+	}
+
+	return TrackMeta{
+		Title:       title,
+		Artist:      artist,
+		Album:       album,
+		AlbumArtist: albumArtist,
+		TrackNumber: trackNum,
+		TotalTracks: totalTracks,
+		DiscNumber:  info.DiscNumber,
+		Date:        dateStr,
+		Genre:       genre,
+	}, pickYTDlpThumbnail(info)
+}
+
+// ParseYTDlpInfoJSON parses a yt-dlp JSON object into YTDlpInfo.
+func ParseYTDlpInfoJSON(raw []byte) (*YTDlpInfo, error) {
+	var info YTDlpInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return nil, err
+	}
+	return &info, nil
+}
+
+func readYouTubeInfoSidecar(mediaPath string, isPlaylist bool, totalPlaylistTracks int) (TrackMeta, string) {
+	infoPath := strings.TrimSuffix(mediaPath, filepath.Ext(mediaPath)) + ".info.json"
+	if data, err := os.ReadFile(infoPath); err == nil {
+		if info, jErr := ParseYTDlpInfoJSON(data); jErr == nil {
+			return extractYouTubeTrackMeta(*info, isPlaylist, totalPlaylistTracks)
+		}
+	}
+	inferred := inferMetaFromFilename(mediaPath)
+	return trackMetaFromFileMeta(inferred), ""
+}
+
 var (
 	CheckIsPlaylist          = checkIsPlaylist
 	ResolveMedia             = resolveMedia
@@ -945,5 +1214,5 @@ var (
 	RunDownload              = runDownload
 	RunDownloadMulti         = runDownloadMulti
 	RunDownloadMultiResolved = runDownloadMultiResolved
+	ExtractYouTubeTrackMeta  = extractYouTubeTrackMeta
 )
-

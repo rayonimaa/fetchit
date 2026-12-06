@@ -57,8 +57,31 @@ func parseTidalURL(rawURL string) (*tidalURLInfo, error) {
 // Lucida Integration (Primary Proxy Engine)
 // ---------------------------------------------------------------------------
 
-func downloadTidalCoverArt(client *http.Client, cfg *Config, imageURL, destPath string) error {
-	return downloadMediaCoverArt(client, cfg, imageURL, destPath)
+var tidalCoverSizeRe = regexp.MustCompile(`(?i)/\d+x\d+\.(jpg|jpeg|png)$`)
+
+func upgradeTidalLucidaCoverURL(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return ""
+	}
+	if strings.Contains(strings.ToLower(u), "resources.tidal.com/images/") {
+		return tidalCoverSizeRe.ReplaceAllString(u, "/1280x1280.jpg")
+	}
+	return u
+}
+
+func fetchTidalCoverCached(cache *CoverCache, binDir, rawURL string, client *http.Client) []byte {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return nil
+	}
+	upgraded := upgradeTidalLucidaCoverURL(u)
+	if upgraded != "" && upgraded != u {
+		if data := cache.GetOrFetch(binDir, upgraded, client, nil); len(data) > 0 {
+			return data
+		}
+	}
+	return cache.GetOrFetch(binDir, u, client, nil)
 }
 
 // tryLucidaTidalDownload attempts downloading Tidal content via Lucida.
@@ -88,13 +111,21 @@ func tryLucidaTidalDownload(cfg *Config, binDir string, client *http.Client, tid
 		albumOrPlaylistTitle = info.Title
 		tracksToDownload = info.Tracks
 	case "track":
+		albumTitle := ""
+		if info.Album != nil {
+			albumTitle = info.Album.Title
+		}
+		albumOrPlaylistTitle = albumTitle
 		tracksToDownload = []LucidaTrack{{
 			Title:        info.Title,
 			URL:          info.URL,
 			Artists:      info.Artists,
 			CoverArtwork: info.CoverArtwork,
 			ReleaseDate:  info.ReleaseDate,
-			TrackNumber:  1,
+			TrackNumber:  info.TrackNumber,
+			DiscNumber:   info.DiscNumber,
+			Genre:        info.Genre,
+			Album:        info.Album,
 		}}
 	default:
 		if len(info.Tracks) > 0 {
@@ -111,6 +142,8 @@ func tryLucidaTidalDownload(cfg *Config, binDir string, client *http.Client, tid
 
 	var savedFiles []string
 	var spinnerIdx int32
+	coverCache := NewCoverCache()
+	coverClient := &http.Client{Timeout: coverFetchTimeout}
 
 	for i, trk := range tracksToDownload {
 		trackNum := trk.TrackNumber
@@ -193,28 +226,28 @@ func tryLucidaTidalDownload(cfg *Config, binDir string, client *http.Client, tid
 			}
 		}
 
-		// Artwork
-		coverURL := ""
-		if len(trk.CoverArtwork) > 0 {
-			coverURL = trk.CoverArtwork[0].URL
-		} else if len(info.CoverArtwork) > 0 {
-			coverURL = info.CoverArtwork[0].URL
-		}
-		if coverURL != "" {
-			tmpCover := destPath + ".cover.jpg"
-			if err := downloadTidalCoverArt(client, cfg, coverURL, tmpCover); err == nil {
-				_ = embedCoverArtFFmpeg(binDir, destPath, tmpCover)
-				_ = os.Remove(tmpCover)
-			}
-		}
-
-		// Transcode if mp3 requested
-		if cfg.Format == "mp3" {
+		// Transcode if mp3 requested BEFORE tagging/cover embed so ID3v2.3 & cover stay intact
+		if strings.EqualFold(cfg.Format, "mp3") {
 			if converted, tErr := transcodeAudio(binDir, destPath, "mp3"); tErr == nil {
 				destPath = converted
 			}
 		}
 
+		// Embed metadata tags and cached front cover art
+		if !cfg.NoTags || !cfg.NoCover {
+			tm, coverURL := extractLucidaTrackMeta(info, trk, i, len(tracksToDownload))
+			var cover []byte
+			if !cfg.NoCover && coverURL != "" {
+				cover = fetchTidalCoverCached(coverCache, binDir, coverURL, coverClient)
+			}
+			_ = EmbedBasicMetadataWithOptions(destPath, tm, cover, MetadataOptions{
+				BinDir:  binDir,
+				NoTags:  cfg.NoTags,
+				NoCover: cfg.NoCover,
+			})
+		}
+
+		cleanupIntermediateFiles(destPath)
 		logOK(fmt.Sprintf("Saved: %s", filepath.Base(destPath)))
 		savedFiles = append(savedFiles, destPath)
 	}
@@ -275,11 +308,12 @@ type TidalArtist struct {
 }
 
 type TidalAlbumMeta struct {
-	ID          int64         `json:"id"`
-	Title       string        `json:"title"`
-	Cover       string        `json:"cover"`
-	ReleaseDate string        `json:"releaseDate"`
-	Artists     []TidalArtist `json:"artists"`
+	ID             int64         `json:"id"`
+	Title          string        `json:"title"`
+	Cover          string        `json:"cover"`
+	ReleaseDate    string        `json:"releaseDate"`
+	NumberOfTracks int           `json:"numberOfTracks"`
+	Artists        []TidalArtist `json:"artists"`
 }
 
 type TidalTrackItem struct {
@@ -294,12 +328,13 @@ type TidalTrackItem struct {
 }
 
 type TidalAlbumResponse struct {
-	ID          int64          `json:"id"`
-	Title       string         `json:"title"`
-	Cover       string         `json:"cover"`
-	ReleaseDate string         `json:"releaseDate"`
-	Artists     []TidalArtist  `json:"artists"`
-	Items       TidalTrackList `json:"tracks"`
+	ID             int64          `json:"id"`
+	Title          string         `json:"title"`
+	Cover          string         `json:"cover"`
+	ReleaseDate    string         `json:"releaseDate"`
+	NumberOfTracks int            `json:"numberOfTracks"`
+	Artists        []TidalArtist  `json:"artists"`
+	Items          TidalTrackList `json:"tracks"`
 }
 
 type TidalTrackList struct {
@@ -596,48 +631,48 @@ func fetchTidalTrack(client *http.Client, token, country string, trackID string)
 	return &track, nil
 }
 
-func fetchTidalAlbumTracks(client *http.Client, token, country, albumID string) (string, []TidalTrackItem, error) {
+func fetchTidalAlbumTracks(client *http.Client, token, country, albumID string) (*TidalAlbumResponse, []TidalTrackItem, error) {
 	if country == "" || country == "auto" {
 		country = "US"
 	}
 	endpoint := fmt.Sprintf("%s/albums/%s?countryCode=%s", tidalAPIBaseURL, albumID, country)
 	req, err := http.NewRequest("GET", endpoint, nil)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 
 	var album TidalAlbumResponse
 	if err := json.NewDecoder(resp.Body).Decode(&album); err != nil {
-		return "", nil, err
+		return nil, nil, err
 	}
 
 	// Fetch tracks
 	tracksEndpoint := fmt.Sprintf("%s/albums/%s/tracks?countryCode=%s&limit=100", tidalAPIBaseURL, albumID, country)
 	tReq, err := http.NewRequest("GET", tracksEndpoint, nil)
 	if err != nil {
-		return album.Title, nil, err
+		return &album, nil, err
 	}
 	tReq.Header.Set("Authorization", "Bearer "+token)
 
 	tResp, err := client.Do(tReq)
 	if err != nil {
-		return album.Title, nil, err
+		return &album, nil, err
 	}
 	defer tResp.Body.Close()
 
 	var trackList TidalTrackList
 	if err := json.NewDecoder(tResp.Body).Decode(&trackList); err != nil {
-		return album.Title, nil, err
+		return &album, nil, err
 	}
 
-	return album.Title, trackList.Items, nil
+	return &album, trackList.Items, nil
 }
 
 func fetchTidalPlaylistTracks(client *http.Client, token, country, playlistUUID string) (string, []TidalTrackItem, error) {
@@ -924,6 +959,72 @@ func getTidalCoverURL(coverUUID string) string {
 	return fmt.Sprintf("https://resources.tidal.com/images/%s/1280x1280.jpg", formatted)
 }
 
+func joinTidalArtists(artists []TidalArtist, single TidalArtist) string {
+	var names []string
+	for _, a := range artists {
+		if n := strings.TrimSpace(a.Name); n != "" {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 && strings.TrimSpace(single.Name) != "" {
+		names = append(names, strings.TrimSpace(single.Name))
+	}
+	return strings.Join(names, ", ")
+}
+
+// extractOfficialTidalTrackMeta converts Official Tidal API structs into TrackMeta and 1280px cover URL.
+func extractOfficialTidalTrackMeta(trk TidalTrackItem, albumResp *TidalAlbumResponse, isAlbumOrPlaylist bool, idx, totalTracks int) (TrackMeta, string) {
+	artist := joinTidalArtists(trk.Artists, trk.Artist)
+
+	albumTitle := strings.TrimSpace(trk.Album.Title)
+	albumCover := strings.TrimSpace(trk.Album.Cover)
+	releaseDate := strings.TrimSpace(trk.Album.ReleaseDate)
+	albumArtist := joinTidalArtists(trk.Album.Artists, TidalArtist{})
+	albumTrackCount := trk.Album.NumberOfTracks
+
+	if albumResp != nil {
+		if albumTitle == "" {
+			albumTitle = strings.TrimSpace(albumResp.Title)
+		}
+		if albumCover == "" {
+			albumCover = strings.TrimSpace(albumResp.Cover)
+		}
+		if releaseDate == "" {
+			releaseDate = strings.TrimSpace(albumResp.ReleaseDate)
+		}
+		if albumArtist == "" {
+			albumArtist = joinTidalArtists(albumResp.Artists, TidalArtist{})
+		}
+		if albumTrackCount <= 0 {
+			albumTrackCount = albumResp.NumberOfTracks
+		}
+	}
+	if albumArtist == "" && albumTitle != "" {
+		albumArtist = artist
+	}
+
+	trackNum := trk.TrackNumber
+	if trackNum <= 0 && (isAlbumOrPlaylist || totalTracks > 1) {
+		trackNum = idx + 1
+	}
+
+	total := albumTrackCount
+	if total <= 0 && isAlbumOrPlaylist && totalTracks > 0 {
+		total = totalTracks
+	}
+
+	return TrackMeta{
+		Title:       strings.TrimSpace(trk.Title),
+		Artist:      artist,
+		Album:       albumTitle,
+		AlbumArtist: albumArtist,
+		TrackNumber: trackNum,
+		TotalTracks: total,
+		DiscNumber:  trk.VolumeNumber,
+		Date:        NormalizeDateTag(releaseDate),
+	}, getTidalCoverURL(albumCover)
+}
+
 // runOfficialTidalDownload handles Tidal downloads using Tidal's official API.
 func runOfficialTidalDownload(cfg *Config, binDir, tidalURL string) ([]string, error) {
 	client := &http.Client{Timeout: 45 * time.Second}
@@ -939,6 +1040,7 @@ func runOfficialTidalDownload(cfg *Config, binDir, tidalURL string) ([]string, e
 	}
 
 	var tracksToDownload []TidalTrackItem
+	var albumMeta *TidalAlbumResponse
 	var albumOrPlaylistTitle string
 	isPlaylistMode := false
 
@@ -953,14 +1055,18 @@ func runOfficialTidalDownload(cfg *Config, binDir, tidalURL string) ([]string, e
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch track: %w", err)
 		}
+		albumOrPlaylistTitle = trk.Album.Title
 		tracksToDownload = []TidalTrackItem{*trk}
 	case "album":
 		isPlaylistMode = true
-		title, trks, err := fetchTidalAlbumTracks(client, token, country, parsed.ID)
+		alb, trks, err := fetchTidalAlbumTracks(client, token, country, parsed.ID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch album: %w", err)
 		}
-		albumOrPlaylistTitle = title
+		albumMeta = alb
+		if alb != nil {
+			albumOrPlaylistTitle = alb.Title
+		}
 		tracksToDownload = trks
 	case "playlist":
 		isPlaylistMode = true
@@ -980,6 +1086,8 @@ func runOfficialTidalDownload(cfg *Config, binDir, tidalURL string) ([]string, e
 
 	var savedFiles []string
 	var spinnerIdx int32
+	coverCache := NewCoverCache()
+	coverClient := &http.Client{Timeout: coverFetchTimeout}
 
 	for i, trk := range tracksToDownload {
 		trackNum := trk.TrackNumber
@@ -987,16 +1095,7 @@ func runOfficialTidalDownload(cfg *Config, binDir, tidalURL string) ([]string, e
 			trackNum = i + 1
 		}
 
-		var artistNames []string
-		for _, a := range trk.Artists {
-			if a.Name != "" {
-				artistNames = append(artistNames, a.Name)
-			}
-		}
-		if len(artistNames) == 0 && trk.Artist.Name != "" {
-			artistNames = append(artistNames, trk.Artist.Name)
-		}
-		artistStr := strings.Join(artistNames, ", ")
+		artistStr := joinTidalArtists(trk.Artists, trk.Artist)
 
 		namingOpts := cfg.NamingOpts
 		if isPlaylistMode && !cfg.ExplicitNumbering {
@@ -1027,24 +1126,27 @@ func runOfficialTidalDownload(cfg *Config, binDir, tidalURL string) ([]string, e
 			continue
 		}
 
-		// Artwork
-		coverUUID := trk.Album.Cover
-		if coverUUID != "" {
-			coverURL := getTidalCoverURL(coverUUID)
-			tmpCover := destPath + ".cover.jpg"
-			if err := downloadTidalCoverArt(client, cfg, coverURL, tmpCover); err == nil {
-				_ = embedCoverArtFFmpeg(binDir, destPath, tmpCover)
-				_ = os.Remove(tmpCover)
-			}
-		}
-
-		// Transcode if mp3 requested
-		if cfg.Format == "mp3" {
+		// Transcode if mp3 requested BEFORE tagging/cover embed
+		if strings.EqualFold(cfg.Format, "mp3") {
 			if converted, tErr := transcodeAudio(binDir, destPath, "mp3"); tErr == nil {
 				destPath = converted
 			}
 		}
 
+		if !cfg.NoTags || !cfg.NoCover {
+			tm, coverURL := extractOfficialTidalTrackMeta(trk, albumMeta, isPlaylistMode, i, len(tracksToDownload))
+			var cover []byte
+			if !cfg.NoCover && coverURL != "" {
+				cover = coverCache.GetOrFetch(binDir, coverURL, coverClient, nil)
+			}
+			_ = EmbedBasicMetadataWithOptions(destPath, tm, cover, MetadataOptions{
+				BinDir:  binDir,
+				NoTags:  cfg.NoTags,
+				NoCover: cfg.NoCover,
+			})
+		}
+
+		cleanupIntermediateFiles(destPath)
 		logOK(fmt.Sprintf("Saved: %s", filepath.Base(destPath)))
 		savedFiles = append(savedFiles, destPath)
 	}
@@ -1082,11 +1184,13 @@ func runTidalDownload(cfg *Config, binDir, rawURL string) ([]string, error) {
 type TidalURLInfo = tidalURLInfo
 
 var (
-	IsTidalURL        = isTidalURL
-	RunTidalDownload  = runTidalDownload
-	ParseTidalURL     = parseTidalURL
-	ParseDashManifest = parseDashManifest
-	MapTidalQuality   = mapTidalQuality
-	GetTidalCoverURL  = getTidalCoverURL
+	IsTidalURL                    = isTidalURL
+	RunTidalDownload              = runTidalDownload
+	ParseTidalURL                 = parseTidalURL
+	ParseDashManifest             = parseDashManifest
+	MapTidalQuality               = mapTidalQuality
+	GetTidalCoverURL              = getTidalCoverURL
+	ExtractLucidaTrackMeta        = extractLucidaTrackMeta
+	ExtractOfficialTidalTrackMeta = extractOfficialTidalTrackMeta
+	UpgradeTidalLucidaCoverURL    = upgradeTidalLucidaCoverURL
 )
-

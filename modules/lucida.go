@@ -39,6 +39,9 @@ type LucidaTrack struct {
 	CoverArtwork []LucidaCoverArtwork `json:"coverArtwork"`
 	ReleaseDate  string               `json:"releaseDate"`
 	TrackNumber  int                  `json:"trackNumber"`
+	DiscNumber   int                  `json:"discNumber"`
+	Genre        string               `json:"genre"`
+	Album        *LucidaAlbumMeta     `json:"album"`
 }
 
 type LucidaAlbumMeta struct {
@@ -47,6 +50,7 @@ type LucidaAlbumMeta struct {
 	Artists      []LucidaArtist       `json:"artists"`
 	TrackCount   int                  `json:"trackCount"`
 	ReleaseDate  string               `json:"releaseDate"`
+	Genre        string               `json:"genre"`
 	Tracks       []LucidaTrack        `json:"tracks"`
 }
 
@@ -56,7 +60,10 @@ type LucidaInfoWrapper struct {
 	CoverArtwork []LucidaCoverArtwork `json:"coverArtwork"`
 	Artists      []LucidaArtist       `json:"artists"`
 	TrackCount   int                  `json:"trackCount"`
+	TrackNumber  int                  `json:"trackNumber"`
+	DiscNumber   int                  `json:"discNumber"`
 	ReleaseDate  string               `json:"releaseDate"`
+	Genre        string               `json:"genre"`
 	Tracks       []LucidaTrack        `json:"tracks"`
 	URL          string               `json:"url"`
 	Album        *LucidaAlbumMeta     `json:"album"`
@@ -414,83 +421,121 @@ func streamLucidaAudio(client *http.Client, cfg *Config, server, handoff, destPa
 	return os.Rename(tmpFile, destPath)
 }
 
-// downloadMediaCoverArt fetches cover art image from URL and writes to destPath.
-func downloadMediaCoverArt(client *http.Client, cfg *Config, imageURL, destPath string) error {
-	req, err := http.NewRequestWithContext(context.Background(), "GET", imageURL, nil)
-	if err != nil {
-		return err
-	}
-	applyLucidaHeaders(req, cfg)
+// ---------------------------------------------------------------------------
+// Metadata Extraction & FFmpeg Post-Processing Helpers
+// ---------------------------------------------------------------------------
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
+func joinLucidaArtists(artists []LucidaArtist) string {
+	var names []string
+	for _, a := range artists {
+		if n := strings.TrimSpace(a.Name); n != "" {
+			names = append(names, n)
+		}
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d downloading cover", resp.StatusCode)
-	}
-
-	_ = os.MkdirAll(filepath.Dir(destPath), 0755)
-	f, err := os.Create(destPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	_, err = io.Copy(f, resp.Body)
-	return err
+	return strings.Join(names, ", ")
 }
 
-// ---------------------------------------------------------------------------
-// FFmpeg Post-Processing Helpers
-// ---------------------------------------------------------------------------
-
-// embedCoverArtFFmpeg attaches cover artwork as a video stream to audio files.
-func embedCoverArtFFmpeg(binDir, audioPath, coverPath string) error {
-	if _, err := os.Stat(coverPath); err != nil {
-		return nil // No cover to embed
+func firstLucidaCoverURL(art []LucidaCoverArtwork) string {
+	for _, c := range art {
+		if u := strings.TrimSpace(c.URL); u != "" {
+			return u
+		}
 	}
-	ffmpegBin := resolveToolBinary(binDir, ffmpegBinaryName())
-	ext := filepath.Ext(audioPath)
-	tmpOut := strings.TrimSuffix(audioPath, ext) + ".tagged" + ext
+	return ""
+}
 
-	var cmd *exec.Cmd
-	if strings.EqualFold(ext, ".mp3") {
-		cmd = exec.Command(ffmpegBin,
-			"-y",
-			"-i", audioPath,
-			"-i", coverPath,
-			"-map", "0:a",
-			"-map", "1:v",
-			"-c", "copy",
-			"-id3v2_version", "3",
-			"-metadata:s:v", "title=Album cover",
-			"-metadata:s:v", "comment=Cover (front)",
-			tmpOut,
-		)
-	} else {
-		cmd = exec.Command(ffmpegBin,
-			"-y",
-			"-i", audioPath,
-			"-i", coverPath,
-			"-map", "0:a",
-			"-map", "1:v",
-			"-c:a", "copy",
-			"-c:v", "copy",
-			"-disposition:v:0", "attached_pic",
-			tmpOut,
-		)
+// extractLucidaTrackMeta converts Lucida info/track JSON into TrackMeta and cover URL.
+func extractLucidaTrackMeta(info LucidaInfoWrapper, trk LucidaTrack, idx, totalTracks int) (TrackMeta, string) {
+	kind := strings.ToLower(strings.TrimSpace(info.Type))
+	isAlbum := kind == "album"
+	isPlaylist := kind == "playlist"
+
+	artist := firstNonEmpty(joinLucidaArtists(trk.Artists), joinLucidaArtists(info.Artists))
+
+	var trkAlbumTitle, trkAlbumArtist, trkAlbumDate, trkAlbumGenre, trkAlbumCover string
+	var trkAlbumCount int
+	if trk.Album != nil {
+		trkAlbumTitle = trk.Album.Title
+		trkAlbumArtist = joinLucidaArtists(trk.Album.Artists)
+		trkAlbumDate = trk.Album.ReleaseDate
+		trkAlbumGenre = trk.Album.Genre
+		trkAlbumCover = firstLucidaCoverURL(trk.Album.CoverArtwork)
+		trkAlbumCount = trk.Album.TrackCount
 	}
 
-	if err := cmd.Run(); err != nil {
-		_ = os.Remove(tmpOut)
-		return err
+	var infoAlbumTitle, infoAlbumArtist, infoAlbumDate, infoAlbumGenre, infoAlbumCover string
+	var infoAlbumCount int
+	if info.Album != nil {
+		infoAlbumTitle = info.Album.Title
+		infoAlbumArtist = joinLucidaArtists(info.Album.Artists)
+		infoAlbumDate = info.Album.ReleaseDate
+		infoAlbumGenre = info.Album.Genre
+		infoAlbumCover = firstLucidaCoverURL(info.Album.CoverArtwork)
+		infoAlbumCount = info.Album.TrackCount
 	}
 
-	_ = os.Remove(audioPath)
-	return os.Rename(tmpOut, audioPath)
+	album := trkAlbumTitle
+	if album == "" && isAlbum {
+		album = info.Title
+	}
+	if album == "" {
+		album = infoAlbumTitle
+	}
+	album = strings.TrimSpace(album)
+
+	albumArtist := trkAlbumArtist
+	if albumArtist == "" && isAlbum {
+		albumArtist = joinLucidaArtists(info.Artists)
+	}
+	if albumArtist == "" {
+		albumArtist = infoAlbumArtist
+	}
+	if albumArtist == "" && album != "" {
+		albumArtist = artist
+	}
+
+	trackNum := trk.TrackNumber
+	if trackNum <= 0 && (isAlbum || isPlaylist || totalTracks > 1) {
+		trackNum = idx + 1
+	}
+
+	total := 0
+	if isAlbum || isPlaylist {
+		total = info.TrackCount
+		if total <= 0 {
+			total = totalTracks
+		}
+	} else if trkAlbumCount > 0 {
+		total = trkAlbumCount
+	} else if infoAlbumCount > 0 {
+		total = infoAlbumCount
+	}
+
+	discNum := trk.DiscNumber
+	if discNum <= 0 && kind == "track" {
+		discNum = info.DiscNumber
+	}
+
+	dateStr := NormalizeDateTag(firstNonEmpty(trk.ReleaseDate, trkAlbumDate, info.ReleaseDate, infoAlbumDate))
+	genre := firstNonEmpty(trk.Genre, trkAlbumGenre, info.Genre, infoAlbumGenre)
+	coverURL := firstNonEmpty(
+		firstLucidaCoverURL(trk.CoverArtwork),
+		trkAlbumCover,
+		firstLucidaCoverURL(info.CoverArtwork),
+		infoAlbumCover,
+	)
+
+	return TrackMeta{
+		Title:       firstNonEmpty(trk.Title, info.Title),
+		Artist:      artist,
+		Album:       album,
+		AlbumArtist: albumArtist,
+		TrackNumber: trackNum,
+		TotalTracks: total,
+		DiscNumber:  discNum,
+		Date:        dateStr,
+		Genre:       genre,
+	}, coverURL
 }
 
 // transcodeAudio converts an audio file to the target format (e.g. mp3) via FFmpeg.
@@ -501,7 +546,7 @@ func transcodeAudio(binDir, srcPath, targetFormat string) (string, error) {
 	}
 
 	destPath := strings.TrimSuffix(srcPath, filepath.Ext(srcPath)) + "." + targetFormat
-	ffmpegBin := resolveToolBinary(binDir, ffmpegBinaryName())
+	ffmpegBin := resolveFFmpegBinary(binDir)
 
 	var args []string
 	if strings.EqualFold(targetFormat, "mp3") {
@@ -519,3 +564,5 @@ func transcodeAudio(binDir, srcPath, targetFormat string) (string, error) {
 	_ = os.Remove(srcPath)
 	return destPath, nil
 }
+
+var ParseLucidaEnclosedJSON = parseLucidaEnclosedJSON

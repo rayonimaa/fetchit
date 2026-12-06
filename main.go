@@ -135,20 +135,20 @@ var (
 	runWizardText    = modules.RunWizardText
 	runMultiCheckbox = modules.RunMultiCheckbox
 
-	isSpotifyURL       = modules.IsSpotifyURL
-	runSpotifyDownload = modules.RunSpotifyDownload
-	isTidalURL         = modules.IsTidalURL
-	runTidalDownload   = modules.RunTidalDownload
-	isQobuzURL         = modules.IsQobuzURL
-	runQobuzDownload   = modules.RunQobuzDownload
+	isSpotifyURL             = modules.IsSpotifyURL
+	runSpotifyDownload       = modules.RunSpotifyDownload
+	isTidalURL               = modules.IsTidalURL
+	runTidalDownload         = modules.RunTidalDownload
+	isQobuzURL               = modules.IsQobuzURL
+	runQobuzDownload         = modules.RunQobuzDownload
 	runDownload              = modules.RunDownload
 	runDownloadMulti         = modules.RunDownloadMulti
 	runDownloadMultiResolved = modules.RunDownloadMultiResolved
 	resolveMedia             = modules.ResolveMedia
-	checkIsPlaylist    = modules.CheckIsPlaylist
-	parseLinkInput     = modules.ParseLinkInput
-	parseLinks         = modules.ParseLinks
-	runWizardLinkInput = modules.RunWizardLinkInput
+	checkIsPlaylist          = modules.CheckIsPlaylist
+	parseLinkInput           = modules.ParseLinkInput
+	parseLinks               = modules.ParseLinks
+	runWizardLinkInput       = modules.RunWizardLinkInput
 )
 
 func ytDlpDownloadURL() (string, error) {
@@ -640,6 +640,11 @@ Options:
   -x, --connections int  parallel connections for chunked download (default 8)
   --min-split-size <sz>  minimum file size to split, e.g. 10M, 5M (default 10M)
   --no-multithread       disable parallel chunked downloader (use yt-dlp directly)
+  --no-tags              skip embedding text metadata tags
+  --no-cover             skip embedding front cover art
+  --verify-metadata      verify YouTube/Spotify audio metadata via fingerprint
+  --no-verify-metadata   disable post-download fingerprint verification
+  --fingerprint-backend  acoustid|audd|auto (default: auto; keys via FETCHIT_ACOUSTID_KEY / FETCHIT_AUDD_KEY)
   -h, --help             list command
   --version              version installed
 
@@ -675,6 +680,11 @@ func main() {
 	var connectionsFlag int
 	var minSplitSizeStr string
 	var noMultithreadFlag bool
+	var noTagsFlag bool
+	var noCoverFlag bool
+	var verifyMetadataFlag bool
+	var noVerifyMetadataFlag bool
+	var fingerprintBackendFlag string
 
 	fs := flag.NewFlagSet("fetchit", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -713,6 +723,11 @@ func main() {
 	fs.IntVar(&connectionsFlag, "connections", 8, "")
 	fs.StringVar(&minSplitSizeStr, "min-split-size", "10M", "")
 	fs.BoolVar(&noMultithreadFlag, "no-multithread", false, "")
+	fs.BoolVar(&noTagsFlag, "no-tags", false, "")
+	fs.BoolVar(&noCoverFlag, "no-cover", false, "")
+	fs.BoolVar(&verifyMetadataFlag, "verify-metadata", false, "")
+	fs.BoolVar(&noVerifyMetadataFlag, "no-verify-metadata", false, "")
+	fs.StringVar(&fingerprintBackendFlag, "fingerprint-backend", "auto", "")
 
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -764,10 +779,32 @@ func main() {
 
 	cfg.Connections = connectionsFlag
 	cfg.NoMultithread = noMultithreadFlag
+	cfg.NoTags = noTagsFlag
+	cfg.NoCover = noCoverFlag
 	if minSplitSizeStr != "" {
 		if sz, szErr := modules.ParseSplitSize(minSplitSizeStr); szErr == nil {
 			cfg.MinSplitSize = sz
 		}
+	}
+
+	backend := strings.ToLower(strings.TrimSpace(fingerprintBackendFlag))
+	switch backend {
+	case "", "auto":
+		cfg.FingerprintBackend = "auto"
+	case "acoustid", "audd":
+		cfg.FingerprintBackend = backend
+	default:
+		fmt.Fprintf(os.Stderr, "Error: invalid --fingerprint-backend %q (expected acoustid, audd, or auto)\n", fingerprintBackendFlag)
+		os.Exit(1)
+	}
+
+	if noVerifyMetadataFlag {
+		cfg.VerifyMetadata = false
+	} else if verifyMetadataFlag {
+		cfg.VerifyMetadata = true
+	} else {
+		cfg.VerifyMetadata = strings.TrimSpace(os.Getenv("FETCHIT_ACOUSTID_KEY")) != "" ||
+			strings.TrimSpace(os.Getenv("FETCHIT_AUDD_KEY")) != ""
 	}
 
 	binDir, err := getBinDir()
